@@ -38,6 +38,29 @@ from .util import (
 )
 
 
+def _check_signing_key_type(key, signature_algorithm: SignatureMethod) -> None:
+    """Raise a legible error if a local private key cannot produce signatures of the given type.
+
+    Keys of other types (for example, objects wrapping hardware keys) are passed through unchecked.
+    """
+    if isinstance(key, rsa.RSAPrivateKey):
+        key_type = "RSA"
+        supported = signature_algorithm.name.startswith("RSA_") or signature_algorithm.name.endswith("_RSA_MGF1")
+    elif isinstance(key, ec.EllipticCurvePrivateKey):
+        key_type = "EC"
+        supported = signature_algorithm.name.startswith("ECDSA_")
+    elif isinstance(key, dsa.DSAPrivateKey):
+        key_type = "DSA"
+        supported = signature_algorithm.name.startswith("DSA_")
+    else:
+        return
+    if not supported:
+        raise InvalidInput(
+            f"Signature method {signature_algorithm.name} is incompatible with the {key_type} signing key; "
+            "set signature_algorithm to a method that matches the key type"
+        )
+
+
 @dataclass(frozen=True)
 class SignatureReference:
     """
@@ -261,6 +284,7 @@ class XMLSigner(XMLSignatureProcessor):
                 signing_settings.key = load_pem_private_key(ensure_bytes(key), password=passphrase)
             else:
                 signing_settings.key = key
+            _check_signing_key_type(signing_settings.key, self.sign_alg)
 
         sig_root, doc_root, c14n_inputs, references = self._unpack(data, input_references)
 

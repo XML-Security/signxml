@@ -1348,6 +1348,36 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
 
         XMLVerifier().verify(signed_xml, x509_cert=crt, ignore_ambiguous_key_info=False)
 
+    def test_signing_key_type_must_match_signature_method(self):
+        keys = {
+            "RSA": rsa.generate_private_key(public_exponent=65537, key_size=2048),
+            "EC": ec.generate_private_key(curve=ec.SECP256R1()),
+            "DSA": dsa.generate_private_key(key_size=2048),
+        }
+        methods = {
+            "RSA": [SignatureMethod.RSA_SHA256, SignatureMethod.SHA256_RSA_MGF1],
+            "EC": [SignatureMethod.ECDSA_SHA256],
+            "DSA": [SignatureMethod.DSA_SHA256],
+        }
+        for key_type, key in keys.items():
+            pem_key = key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+            for method_key_type, signature_methods in methods.items():
+                for signature_method in signature_methods:
+                    for key_input in (key, pem_key):
+                        with self.subTest(key_type=key_type, method=signature_method.name, pem=key_input is pem_key):
+                            data = etree.fromstring("<Test/>")
+                            signer = XMLSigner(signature_algorithm=signature_method)
+                            if key_type == method_key_type:
+                                signer.sign(data, key=key_input)
+                            else:
+                                with self.assertRaisesRegex(
+                                    InvalidInput,
+                                    f"{signature_method.name} is incompatible with the {key_type} signing key",
+                                ):
+                                    signer.sign(data, key=key_input)
+
     def test_ecdsa_key_value_coordinate_padding(self):
         # Fixed private scalars produce points with neither, only X, only Y, or both coordinates starting with zero.
         cases = (
