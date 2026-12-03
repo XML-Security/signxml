@@ -31,6 +31,8 @@
         targetNamespace="http://www.w3.org/2000/09/xmldsig#"
         version="0.1" elementFormDefault="qualified"> 
 
+<import namespace="http://www.w3.org/2026/08/xmldsig-more#" schemaLocation="xmldsig-more-2026.xsd"/>
+
 <!-- Basic Types Defined for Signatures -->
 
 <simpleType name="CryptoBinary">

@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.hmac import HMAC
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
 from lxml.etree import Comment, Element, QName, SubElement, _Element, strip_tags
 
+from ._mldsa import _MLDSAPrivateKey, _private_key_types, _validate_signature_context
 from .algorithms import (
     CanonicalizationMethod,
     DigestAlgorithm,
@@ -80,6 +81,8 @@ class XMLSigner(XMLSignatureProcessor):
     :param c14n_algorithm:
         Algorithm that will be used to canonicalize (serialize in a reproducible way) the XML that is signed. See
         :class:`CanonicalizationMethod` for the list of algorithm IDs supported.
+    :param signature_context:
+        Optional ML-DSA context of up to 255 bytes. A non-empty context is included in SignatureMethod.
     """
 
     signature_annotators: list
@@ -104,6 +107,8 @@ class XMLSigner(XMLSignatureProcessor):
         signature_algorithm: SignatureMethod | str = SignatureMethod.RSA_SHA256,
         digest_algorithm: DigestAlgorithm | str = DigestAlgorithm.SHA256,
         c14n_algorithm: CanonicalizationMethod | str = CanonicalizationMethod.CANONICAL_XML_1_1,
+        *,
+        signature_context: bytes = b"",
     ):
         if method is None or method not in SignatureConstructionMethod:
             raise InvalidInput(f"Unknown signature construction method {method}")
@@ -112,6 +117,8 @@ class XMLSigner(XMLSignatureProcessor):
             self.sign_alg = SignatureMethod.from_fragment(signature_algorithm)
         else:
             self.sign_alg = SignatureMethod(signature_algorithm)
+        _validate_signature_context(self.sign_alg, signature_context)
+        self.signature_context = signature_context
         if isinstance(digest_algorithm, str) and "#" not in digest_algorithm:
             self.digest_alg = DigestAlgorithm.from_fragment(digest_algorithm)
         else:
@@ -151,6 +158,7 @@ class XMLSigner(XMLSignatureProcessor):
         | rsa.RSAPrivateKey
         | dsa.DSAPrivateKey
         | ec.EllipticCurvePrivateKey
+        | _MLDSAPrivateKey
         | ExternalSigningKey
         | None = None,
         passphrase: bytes | None = None,
@@ -170,10 +178,8 @@ class XMLSigner(XMLSignatureProcessor):
         :param data: Data to sign
         :type data: String, file-like object, or XML ElementTree Element API compatible object
         :param key:
-            Key to be used for signing. When signing with a certificate or RSA/DSA/ECDSA key, this can be a string/bytes
-            containing a PEM-formatted key, or a :class:`cryptography.hazmat.primitives.asymmetric.rsa.RSAPrivateKey`,
-            :class:`cryptography.hazmat.primitives.asymmetric.dsa.DSAPrivateKey`, or
-            :class:`cryptography.hazmat.primitives.asymmetric.ec.EllipticCurvePrivateKey` object. When signing with a
+            Key to be used for signing. For RSA, DSA, ECDSA, or ML-DSA, supply a PEM-formatted private key
+            or the corresponding cryptography private-key object. When signing with a
             HMAC, this should be a string containing the shared secret. For a private key held by an external provider,
             pass an :class:`signxml.ExternalSigningKey`. Its public key must match the first certificate in ``cert``,
             if supplied. External signing does not use ``passphrase`` and does not support HMAC.
@@ -261,6 +267,12 @@ class XMLSigner(XMLSignatureProcessor):
                 signing_settings.key = load_pem_private_key(ensure_bytes(key), password=passphrase)
             else:
                 signing_settings.key = key
+            if not isinstance(key, ExternalSigningKey):
+                expected_key_type = _private_key_types.get(self.sign_alg)
+                if expected_key_type is not None and not isinstance(signing_settings.key, expected_key_type):
+                    raise InvalidInput(f"Signature method {self.sign_alg.name} requires a matching ML-DSA private key")
+                if expected_key_type is None and isinstance(signing_settings.key, tuple(_private_key_types.values())):
+                    raise InvalidInput(f"Signature method {self.sign_alg.name} is incompatible with an ML-DSA key")
 
         sig_root, doc_root, c14n_inputs, references = self._unpack(data, input_references)
 
@@ -294,24 +306,29 @@ class XMLSigner(XMLSignatureProcessor):
             signer.update(signed_info_c14n)
             signature_value_node.text = b64encode(signer.finalize()).decode()
             sig_root.append(signature_value_node)
-        elif any(self.sign_alg.name.startswith(i) for i in ["DSA_", "RSA_", "ECDSA_", "SHA"]):
-            hash_alg = digest_algorithm_implementations[self.sign_alg]()
+        else:
             if isinstance(signing_settings.key, ExternalSigningKey):
-                signature = signing_settings.key.sign(SigningRequest(signed_info_c14n, self.sign_alg))
-            elif self.sign_alg.name.startswith("DSA_"):
-                signature = signing_settings.key.sign(signed_info_c14n, algorithm=hash_alg)
-            elif self.sign_alg.name.startswith("ECDSA_"):
                 signature = signing_settings.key.sign(
-                    signed_info_c14n, signature_algorithm=ec.ECDSA(algorithm=hash_alg)
+                    SigningRequest(signed_info_c14n, self.sign_alg, self.signature_context)
                 )
-            elif self.sign_alg.name.startswith("RSA_"):
-                signature = signing_settings.key.sign(signed_info_c14n, padding=PKCS1v15(), algorithm=hash_alg)
-            elif self.sign_alg.name.startswith("SHA"):
-                # See https://www.rfc-editor.org/rfc/rfc9231.html#section-2.3.10
-                padding = PSS(mgf=MGF1(algorithm=hash_alg), salt_length=hash_alg.digest_size)
-                signature = signing_settings.key.sign(signed_info_c14n, padding=padding, algorithm=hash_alg)
+            elif self.sign_alg in _private_key_types:
+                signature = signing_settings.key.sign(signed_info_c14n, self.signature_context)
             else:
-                raise NotImplementedError()
+                hash_alg = digest_algorithm_implementations[self.sign_alg]()
+                if self.sign_alg.name.startswith("DSA_"):
+                    signature = signing_settings.key.sign(signed_info_c14n, algorithm=hash_alg)
+                elif self.sign_alg.name.startswith("ECDSA_"):
+                    signature = signing_settings.key.sign(
+                        signed_info_c14n, signature_algorithm=ec.ECDSA(algorithm=hash_alg)
+                    )
+                elif self.sign_alg.name.startswith("RSA_"):
+                    signature = signing_settings.key.sign(signed_info_c14n, padding=PKCS1v15(), algorithm=hash_alg)
+                elif self.sign_alg.name.endswith("_RSA_MGF1"):
+                    # See https://www.rfc-editor.org/rfc/rfc9231.html#section-2.3.10
+                    padding = PSS(mgf=MGF1(algorithm=hash_alg), salt_length=hash_alg.digest_size)
+                    signature = signing_settings.key.sign(signed_info_c14n, padding=padding, algorithm=hash_alg)
+                else:
+                    raise NotImplementedError()
             if self.sign_alg.name.startswith("DSA_") or self.sign_alg.name.startswith("ECDSA_"):
                 # Note: The output of the DSA and ECDSA signers is a DER-encoded ASN.1 sequence of two DER integers.
                 (r, s) = utils.decode_dss_signature(signature)
@@ -323,8 +340,6 @@ class XMLSigner(XMLSignatureProcessor):
                 signature = long_to_bytes(r, blocksize=int_len) + long_to_bytes(s, blocksize=int_len)
 
             signature_value_node.text = b64encode(signature).decode()
-        else:
-            raise NotImplementedError()
 
         if self.construction_method == SignatureConstructionMethod.enveloping:
             for c14n_input in c14n_inputs:
@@ -483,7 +498,14 @@ class XMLSigner(XMLSignatureProcessor):
         if inclusive_ns_prefixes:
             SubElement(sig_c14n_method, ec_tag("InclusiveNamespaces"), PrefixList=" ".join(inclusive_ns_prefixes))
 
-        SubElement(signed_info, self._ds_tag("SignatureMethod"), Algorithm=self.sign_alg.value)
+        signature_method = SubElement(signed_info, self._ds_tag("SignatureMethod"), Algorithm=self.sign_alg.value)
+        if self.signature_context:
+            context = SubElement(
+                signature_method,
+                QName(namespaces.dsig_more26, "SignatureContext"),
+                nsmap={"dsig-more26": namespaces.dsig_more26},
+            )
+            context.text = b64encode(self.signature_context).decode()
         for i, reference in enumerate(references):
             if reference.c14n_method is None:
                 reference = replace(reference, c14n_method=self.c14n_alg)
@@ -532,6 +554,10 @@ class XMLSigner(XMLSignatureProcessor):
         Add the public components of the key to the signature (see https://www.w3.org/TR/xmldsig-core2/#sec-KeyValue).
         """
         public_key = key.public_key()
+        if self.sign_alg in _private_key_types:
+            der_key = SubElement(key_info_node, dsig11_tag("DEREncodedKeyValue"), nsmap={"dsig11": namespaces.dsig11})
+            der_key.text = b64encode(public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).decode()
+            return
         key_value = SubElement(key_info_node, self._ds_tag("KeyValue"))
         if self.sign_alg.name.startswith("RSA_") or self.sign_alg.name.startswith("SHA"):
             rsa_key_value = SubElement(key_value, self._ds_tag("RSAKeyValue"))

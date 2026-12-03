@@ -142,6 +142,32 @@ Assuming ``metadata.xml`` contains SAML metadata for the assertion source:
     )
     verified_data = XMLVerifier().verify(data, expect_config=config).signed_xml
 
+Post-Quantum Cryptography Support
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`Recent security guidance <https://csrc.nist.gov/pubs/ir/8547/final>`_ recommends transitioning digital signature
+infrastructure to post-quantum cryptography algorithms. In SignXML, you can follow this guidance by requiring the use of
+the `ML-DSA <https://en.wikipedia.org/wiki/ML-DSA>`_ algorithm, for example:
+
+.. code-block:: python
+
+    from pathlib import Path
+    from lxml import etree
+    from signxml import SignatureConfiguration, SignatureMethod, XMLSigner, XMLVerifier
+
+    key = Path("ml-dsa-65-key.pem").read_bytes()
+    # The verifier obtains the signer's certificate through a trusted channel.
+    cert = Path("ml-dsa-65-cert.pem").read_text()
+    signer = XMLSigner(
+        signature_algorithm="ml-dsa-65", signature_context=b"invoice-v1", digest_algorithm="sha384"
+    )
+    signed_invoice = signer.sign(etree.fromstring(b"<Invoice/>"), key=key, cert=cert)
+    config = SignatureConfiguration(
+        signature_methods=frozenset({SignatureMethod.ML_DSA_65}), signature_context=b"invoice-v1"
+    )
+    invoice = XMLVerifier().verify(signed_invoice, x509_cert=cert, expect_config=config).signed_xml
+    assert invoice.tag == "Invoice"
+
 Signing with external private keys
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

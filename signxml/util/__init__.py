@@ -39,6 +39,7 @@ namespaces = Namespace(
     dsig2="http://www.w3.org/2010/xmldsig2#",
     ec="http://www.w3.org/2001/10/xml-exc-c14n#",
     dsig_more="http://www.w3.org/2001/04/xmldsig-more#",
+    dsig_more26="http://www.w3.org/2026/08/xmldsig-more#",
     xenc="http://www.w3.org/2001/04/xmlenc#",
     xenc11="http://www.w3.org/2009/xmlenc11#",
     xades="http://uri.etsi.org/01903/v1.3.2#",

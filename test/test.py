@@ -57,6 +57,25 @@ from signxml.xades import (
 )
 
 
+def _mldsa_test_keys():
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError:
+        return {}
+
+    keys = {}
+    for algorithm, key_type in (
+        (SignatureMethod.ML_DSA_44, mldsa.MLDSA44PrivateKey),
+        (SignatureMethod.ML_DSA_65, mldsa.MLDSA65PrivateKey),
+        (SignatureMethod.ML_DSA_87, mldsa.MLDSA87PrivateKey),
+    ):
+        try:
+            keys[algorithm] = key_type.generate()
+        except cryptography.exceptions.UnsupportedAlgorithm:
+            continue
+    return keys
+
+
 class XMLSignerWithSHA1(XMLSigner):
     def check_deprecated_methods(self):
         pass
@@ -488,7 +507,8 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
             XMLSigner(signature_algorithm="hmac-sha256").sign("x", key=b"abc")
 
         digest_algs = list(DigestAlgorithm)
-        sig_algs = list(SignatureMethod)
+        mldsa_keys = _mldsa_test_keys()
+        sig_algs = [sm for sm in SignatureMethod if not sm.name.startswith("ML_DSA_") or sm in mldsa_keys]
         c14n_algs = {
             "http://www.w3.org/2001/10/xml-exc-c14n#",
             "http://www.w3.org/2001/10/xml-exc-c14n#WithComments",
@@ -512,9 +532,8 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
                     c14n_algorithm=c14n_alg,
                 )
                 sig_alg_type = "rsa" if "RSA_MGF1" in sig_alg.name else sig_alg.name.split("_")[0].lower()
-                signed = signer.sign(
-                    d, key=self.keys[sig_alg_type], reference_uri="URI" if method == methods.detached else None
-                )
+                key = mldsa_keys[sig_alg] if sig_alg in mldsa_keys else self.keys[sig_alg_type]
+                signed = signer.sign(d, key=key, reference_uri="URI" if method == methods.detached else None)
                 # print(etree.tostring(signed))
                 hmac_key = self.keys["hmac"] if sig_alg_type == "hmac" else None
                 expect_config = hmac_only if sig_alg_type == "hmac" else sha1_ok
@@ -1602,6 +1621,149 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
         verifier.verify(signed, x509_cert=cert, expect_config=sha1_ok_example_cert)
 
 
+class TestMLDSA(unittest.TestCase):
+    config = SignatureConfiguration(require_x509=False)
+    algorithm = SignatureMethod.ML_DSA_44
+    context_tag = "{http://www.w3.org/2026/08/xmldsig-more#}SignatureContext"
+
+    @classmethod
+    def setUpClass(cls):
+        keys = _mldsa_test_keys()
+        if cls.algorithm not in keys:
+            raise unittest.SkipTest("ML-DSA is unavailable in the cryptography backend")
+        cls.key = keys[cls.algorithm]
+
+    def test_pure_signatures_and_context(self):
+        for context in (b"", bytes(range(255))):
+            with self.subTest(context_length=len(context)):
+                signer = XMLSigner(
+                    signature_algorithm="ml-dsa-44",
+                    signature_context=context,
+                    c14n_algorithm=CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0,
+                )
+                pem = self.key.private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+                )
+                signed = signer.sign(etree.Element("Test"), key=pem)
+                info = signed.find(".//ds:SignedInfo", namespaces)
+                method = info.find("ds:SignatureMethod", namespaces)
+                self.assertEqual(method.get("Algorithm"), "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44")
+                if context:
+                    self.assertEqual(method.findtext(self.context_tag), b64encode(context).decode())
+                else:
+                    self.assertIsNone(method.find(self.context_tag))
+                sig_value = signed.find(".//ds:SignatureValue", namespaces)
+                self.key.public_key().verify(
+                    b64decode(sig_value.text), etree.tostring(info, method="c14n", exclusive=True), context
+                )
+                verified = XMLVerifier().verify(signed, expect_config=self.config)
+                self.assertEqual(serialization.load_pem_public_key(verified.signature_key), self.key.public_key())
+                for pin in (b"", context, b"another application"):
+                    config = replace(self.config, signature_context=pin)
+                    if pin == context:
+                        XMLVerifier().verify(signed, expect_config=config)
+                    else:
+                        with self.assertRaises(InvalidSignature):
+                            XMLVerifier().verify(signed, expect_config=config)
+                # Sign an explicit empty context, or a nonempty one containing legal XML base64 whitespace.
+                element = method.find(self.context_tag) if context else etree.SubElement(method, self.context_tag)
+                element.text = "\n " + b64encode(context).decode() + "\t"
+                sig_value.text = b64encode(self.key.sign(etree.tostring(info, method="c14n", exclusive=True), context))
+                XMLVerifier().verify(signed, expect_config=replace(self.config, signature_context=context))
+
+    def test_invalid_parameters(self):
+        for algorithm, context in (
+            (self.algorithm, bytes(256)),
+            (self.algorithm, "text"),
+            (SignatureMethod.RSA_SHA256, b"x"),
+        ):
+            with self.subTest(algorithm=algorithm), self.assertRaises(InvalidInput):
+                XMLSigner(signature_algorithm=algorithm, signature_context=context)
+
+        signed = XMLSigner(signature_algorithm=self.algorithm).sign(etree.Element("Test"), key=self.key)
+        method = signed.find(".//ds:SignatureMethod", namespaces)
+        for values in (("!?",), (b64encode(bytes(256)),), ("", "")):
+            with self.subTest(values=values):
+                del method[:]
+                for value in values:
+                    etree.SubElement(method, self.context_tag).text = value
+                with self.assertRaises(InvalidInput):
+                    XMLVerifier().verify(signed, expect_config=self.config, validate_schema=False)
+        del method[:]
+        method.set("Algorithm", SignatureMethod.RSA_SHA256.value)
+        etree.SubElement(method, self.context_tag)
+        with self.assertRaisesRegex(InvalidInput, "[Cc]ontext"):
+            XMLVerifier().verify(signed, expect_config=self.config, validate_schema=False)
+
+    def test_algorithm_and_key_matching(self):
+        signed = XMLSigner(signature_algorithm=self.algorithm).sign(etree.Element("Test"), key=self.key)
+        other = SignatureMethod.ML_DSA_65
+        with self.assertRaisesRegex(InvalidInput, "forbidden"):
+            XMLVerifier().verify(signed, expect_config=replace(self.config, signature_methods=frozenset({other})))
+        with self.assertRaises(InvalidInput):
+            XMLSigner(signature_algorithm=other).sign(etree.Element("Test"), key=self.key)
+        signed.find(".//ds:SignatureMethod", namespaces).set("Algorithm", other.value)
+        with self.assertRaises(InvalidInput):
+            XMLVerifier().verify(signed, expect_config=self.config)
+
+    def test_external_provider(self):
+        context = b"application"
+        callback = Mock(side_effect=lambda req: self.key.sign(req.data, req.signature_context))
+        key = ExternalSigningKey(public_key=self.key.public_key(), signer=callback)
+        signer = XMLSigner(signature_algorithm=self.algorithm, signature_context=context)
+        signed = signer.sign(etree.Element("Test"), key=key)
+        XMLVerifier().verify(signed, expect_config=replace(self.config, signature_context=context))
+        callback.assert_called_once()
+        request = callback.call_args.args[0]
+        self.assertEqual((request.signature_context, request.signature_algorithm), (context, self.algorithm))
+        with self.assertRaises(InvalidInput):
+            _ = request.digest
+        with self.assertRaises(InvalidInput):
+            _ = request.hash_algorithm
+        with self.assertRaises(InvalidInput):
+            _ = key.key_size
+        with self.assertRaises(InvalidInput):
+            XMLSigner(signature_algorithm=SignatureMethod.ML_DSA_87).sign(etree.Element("Test"), key=key)
+        callback.assert_called_once()
+        callback.side_effect = lambda req: self.key.sign(req.data)
+        with self.assertRaises(InvalidSignature):
+            signer.sign(etree.Element("Test"), key=key)
+
+    @unittest.skipUnless(
+        hasattr(x509.oid.PublicKeyAlgorithmOID, "ML_DSA_44"), "ML-DSA certificates require cryptography 49"
+    )
+    def test_certificate(self):
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+
+        name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "ML-DSA test")])
+        now = datetime.now(timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(self.key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=1))
+            .sign(self.key, None)
+        )
+        signer = XMLSigner(signature_algorithm=self.algorithm)
+        for add_key in (False, True):
+            with self.subTest(always_add_key_value=add_key):
+                signed = signer.sign(etree.Element("Test"), key=self.key, cert=[cert], always_add_key_value=add_key)
+                result = XMLVerifier().verify(signed, x509_cert=cert)
+                self.assertEqual(result.signed_xml.tag, "Test")
+                encoded_key = signed.find(".//dsig11:DEREncodedKeyValue", namespaces)
+                self.assertEqual(encoded_key is not None, add_key)
+                if add_key:
+                    other = mldsa.MLDSA44PrivateKey.generate().public_key()
+                    encoded_key.text = b64encode(
+                        other.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+                    )
+                    with self.assertRaisesRegex(InvalidInput, "different"):
+                        XMLVerifier().verify(signed, x509_cert=cert)
+
+
 class TestExternalSigning(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1642,7 +1804,7 @@ class TestExternalSigning(unittest.TestCase):
 
     def test_asymmetric_methods_with_message_and_digest_providers(self):
         for algorithm in SignatureMethod:
-            if "SHA1" in algorithm.name or algorithm.name.startswith("HMAC_"):
+            if "SHA1" in algorithm.name or algorithm.name.startswith(("HMAC_", "ML_DSA_")):
                 continue
             private_key = self.rsa_key
             if algorithm.name.startswith("ECDSA_"):

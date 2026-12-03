@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Envelope xmlns="urn:envelope">
+  <Data>
+	Hello, World!
+  </Data>
+  <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+    <SignedInfo>
+      <CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>
+      <SignatureMethod Algorithm="http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44"/>
+      <Reference URI="">
+        <Transforms>
+          <Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>
+        </Transforms>
+        <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"/>
+        <DigestValue>j12SN+LRqX4RricEwl5iEpjyand0nCMO8T5dNYR5P661F2ZrUS5wSbyMdu826KrG
+IQbvvjmkI+9+QmCrcJyXXA==</DigestValue>
+      </Reference>
+    </SignedInfo>
+    <SignatureValue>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
+AAAAAAAAAAAAAAAAAAAAAA4dJzQ=</SignatureValue>
+    <KeyInfo>
+      <KeyName>TestKeyName-ml-dsa-44</KeyName>
+      <dsig11:DEREncodedKeyValue xmlns:dsig11="http://www.w3.org/2009/xmldsig11#">MIIFMjALBglghkgBZQMEAxEDggUhAKEbEJPz/lVCfEL5I/xE1y/8S9itn6E0lKgo
+mSBPcMX/sGLVtFyzt3hKvOz6WplUK+rojdT1nN9GDRGxMaUXmT++4N70uTmuToUq
+T/Zrbvb85tUawQN6GYm40uS65wlVWtWi7PeH/ZohgvlOIdrhFt/cHVbpgm2M+YZb
+aKVJndFYXbGIVl0xQYd/rOnIZNPn74Uhj3F39c0JR++xFe3kmQRFXu4K4GuAJNWw
+w/Aq9rdh0s1epwt878uYzx1TGIhgl9lINtgksm6Q0AeBmJscudz6EONy18PSGttr
+NqGOnrK6TwIHTJgKEmMpTNV9YUbAztK7I9by9M9M7QSoOFfWgBqKMtGs+F17+iMd
+64l/XjOodI/yct6pm4MNLtjHrNGvEMoUOHdGhWs0UbznfQY3spBM2VxGcirhrWIO
+iyNfWz1M5w2dKZ1Z4i0tLeKbT1hNFBO9IVtaHIEqo2FBevSH5NWOPI5k1HFGw5g7
+lpokLIizNBYodnE67FQXs1jtXAOUQbj48G/WyvFcc3yT/+pgB7JnrYEwOm5/ruz6
+3NkmgEvkqdNrS6tq0JA2FBSDFa5HMiGBJywgsTG6F7md9zodb419wVyQU9PVbeTL
+Bb48R/piClAzfdyXOXVtewsxOP4wclsNrDlb3F3qNnrql/PunLeeUZdRvGHeHgTY
+wkxI1GaKoXPnTVfdACwezwLEe1bahnE8YT4PJ4GI8m2+jeQWXEGf/E1d8bsIJiSv
+Yoq6j/IGxYFHJUToBa9+1MDaH992SY3lbN72FDIuV1tRlxVjQENujdQlpcOFg15x
+Nc+tLJtS87zSMKzcUmx0t9GJW1rB3Tk3VUnp26G6OPfBIhXb2r4BuNuEqoTdrLWR
+DdwKFf4D4cx+44gO7AWL9G8coUSYNOKcWB1dNC0JMm/qa+kh1TiTQtMhxG+XNHD2
+9gfubjsliCmSTryAPporcIufBqfcx7toyoITUz4fxuhe0ZfZMYU2iBuvDKtjLnlU
+KcKwcy3loFpp/LZU1amrgG1ZDl4QVE0uO9P6j9aVN+I4+g1r3XLH5aC8yX0J7M7c
+t6Dntl/WW2m9EqbAPAWoT2OWEVUEXWJV6oxSpWqydTfRr++MdkU0kNyV2JKAzD7v
+rgcm1VBpqPtcfT9HD6XAvPAC3PaRqK3oO2rjhVBA4iVzVXfO4h4XgY9DlrnjlKm+
+ONZsjSOAL0hE+Vb5gYYWbD6AsJ6150e1E1kxkNnW7OpuIkDUeNxexPg+dBAu7zW8
+DxMWg9OPhor2PGWn5ZBR4BnYDUX2DIfIWje6k37iJgavYGfiJcWkuOw5Q+/XB2Oo
+SiWkkTZmbrvKMSEFbyKr0Syhz0WzkoUXsfV9wO2G65F3YL43l5Imbc/NzSJlDoAs
+nJmO41F90b6zGXsT1xKfg1YnH/3OC2VahqwbIYyMWdAscf0sE2HJIuS+F1CL6oxN
+F5dRGcwR/Vath6Kaegz/+3BuIpKboP5BFq83gFFFSeYcopai0EdfFU+wqJkkuFZs
+e1i7JN8KDRD04znJ6wiETQvtKcOlN3HhclLIzS0AQ8U+ihLP36APMcQ4OFKPTaiK
+GKSra2fYLVJtREtZ2/uAvd27Pw3EQo6xKubFT9lKk3WcKjR5eGOaidfa4vN9Vg9Y
+mjeVxiuZPr0/DF3dwVaRB+zIabUzj/eT2QUESxJ3/bgLIN739bT51Ew1oNbByh7f
+/b8ydx3CSn61qaOsThlkYrzybZGlSes6HYGHgXxhTb6jkCMehuI=</dsig11:DEREncodedKeyValue>
+    </KeyInfo>
+  </Signature>
+</Envelope>

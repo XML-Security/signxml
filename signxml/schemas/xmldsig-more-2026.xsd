@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- draft-eastlake-rfc9231bis-xmlsec-uris-11, section 3.3.17 -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dsig-more26="http://www.w3.org/2026/08/xmldsig-more#"
+           targetNamespace="http://www.w3.org/2026/08/xmldsig-more#"
+           elementFormDefault="qualified">
+  <xs:simpleType name="SignatureContextType">
+    <xs:restriction base="xs:base64Binary">
+      <xs:maxLength value="255"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="SignatureContext" type="dsig-more26:SignatureContextType"/>
+</xs:schema>
