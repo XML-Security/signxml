@@ -1,3 +1,8 @@
+Changes for v5.4.0 (2026-12-02)
+===============================
+
+-  Add ML-DSA support for XML signatures (#309)
+
 Changes for v5.3.1 (2026-11-21)
 ===============================
 
