@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 from base64 import b64decode
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Callable, cast
+from typing import Any, Callable, Literal, cast, overload
 from warnings import warn
+from xml.etree import ElementTree as stdlibElementTree
 
 import cryptography.exceptions
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, rsa, utils
 from cryptography.hazmat.primitives.asymmetric.padding import MGF1, PSS, AsymmetricPadding, PKCS1v15
+from cryptography.hazmat.primitives.asymmetric.types import CertificatePublicKeyTypes
 from cryptography.hazmat.primitives.hmac import HMAC
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key
 from lxml import etree
@@ -146,8 +148,8 @@ class XMLVerifier(XMLSignatureProcessor):
     Create a new XML Signature Verifier object, which can be used to verify multiple pieces of data.
     """
 
-    def _get_signature(self, root):
-        if root.tag == ds_tag("Signature"):
+    def _get_signature(self, root: etree._Element) -> etree._Element:
+        if root.tag == ds_tag("Signature"):  # type: ignore[comparison-overlap]
             return root
         else:
             return self._find(root, "Signature", xpath=self.config.location)
@@ -187,7 +189,7 @@ class XMLVerifier(XMLSignatureProcessor):
                 ec_key_value = self._find(key_value, "dsig11:ECKeyValue")
                 named_curve = self._find(ec_key_value, "dsig11:NamedCurve")
                 public_key = self._find(ec_key_value, "dsig11:PublicKey")
-                key_data = b64decode(public_key.text)[1:]
+                key_data = b64decode(cast(str, public_key.text))[1:]
                 x = bytes_to_long(key_data[: len(key_data) // 2])
                 y = bytes_to_long(key_data[len(key_data) // 2 :])
                 curve_uri = named_curve.get("URI")
@@ -207,7 +209,7 @@ class XMLVerifier(XMLSignatureProcessor):
                 q = self._get_long(dsa_key_value, "Q")
                 g = self._get_long(dsa_key_value, "G", require=False)
                 y = self._get_long(dsa_key_value, "Y")
-                dsapn = dsa.DSAPublicNumbers(y=y, parameter_numbers=dsa.DSAParameterNumbers(p=p, q=q, g=g))
+                dsapn = dsa.DSAPublicNumbers(y=y, parameter_numbers=dsa.DSAParameterNumbers(p=p, q=q, g=cast(int, g)))
                 key = dsapn.public_key()
             elif not isinstance(key, dsa.DSAPublicKey):
                 raise InvalidInput("DER encoded key value does not match specified signature algorithm")
@@ -241,7 +243,7 @@ class XMLVerifier(XMLSignatureProcessor):
             # Validate the draft's base64Binary type even when the caller disables full schema validation.
             try:
                 get_schema("xmldsig-more-2026.xsd").assertValid(element)
-                encoded = "".join(element.itertext()).encode("ascii")
+                encoded = "".join(cast(Iterable[str], element.itertext())).encode("ascii")
                 context = b64decode(b"".join(encoded.split()), validate=True)
             except (etree.DocumentInvalid, ValueError) as exc:
                 raise InvalidInput("Invalid SignatureContext") from exc
@@ -262,20 +264,20 @@ class XMLVerifier(XMLSignatureProcessor):
         s = bytes_to_long(raw_signature[int_len:])
         return utils.encode_dss_signature(r, s)
 
-    def _get_inclusive_ns_prefixes(self, transform_node):
+    def _get_inclusive_ns_prefixes(self, transform_node: etree._Element) -> list[str] | None:
         inclusive_namespaces = transform_node.find("./ec:InclusiveNamespaces[@PrefixList]", namespaces=namespaces)
         if inclusive_namespaces is None:
             return None
         else:
-            return inclusive_namespaces.get("PrefixList").split(" ")
+            return cast(str, inclusive_namespaces.get("PrefixList")).split(" ")
 
     def _apply_transforms(
         self,
-        payload,
+        payload: etree._Element | str | bytes | None,
         *,
-        transforms_node: etree._Element,
+        transforms_node: etree._Element | None,
         signature: etree._Element,
-    ):
+    ) -> str | bytes:
         transforms = []
         if transforms_node is not None:
             transforms = self._findall(transforms_node, "Transform")
@@ -330,11 +332,16 @@ class XMLVerifier(XMLSignatureProcessor):
             payload = self._c14n(payload, algorithm=self.config.default_reference_c14n_method)
         return payload
 
-    def _reject_manifests(self, root):
+    def _reject_manifests(self, root: etree._Element) -> None:
         if next(root.iter(ds_tag("Manifest")), None) is not None:
             raise InvalidInput("XMLDSig Manifest elements are not supported")
 
-    def get_cert_chain_verifier(self, ca_pem_file, ee_policy, ca_policy):
+    def get_cert_chain_verifier(
+        self,
+        ca_pem_file: str | bytes | None,
+        ee_policy: x509.verification.ExtensionPolicy | None,
+        ca_policy: x509.verification.ExtensionPolicy | None,
+    ) -> X509CertChainVerifier:
         return X509CertChainVerifier(
             ca_pem_file=ca_pem_file,
             verification_time=self._get_cert_verification_time(),
@@ -342,20 +349,20 @@ class XMLVerifier(XMLSignatureProcessor):
             ca_policy=ca_policy,
         )
 
-    def _get_cert_verification_time(self):
+    def _get_cert_verification_time(self) -> datetime:
         verification_time = self.config.verification_time or datetime.now(tz=timezone.utc)
         if verification_time.tzinfo is None:
             return verification_time.replace(tzinfo=timezone.utc)
         return verification_time.astimezone(timezone.utc)
 
-    def _get_cert_description(self, cert, cert_source):
+    def _get_cert_description(self, cert: x509.Certificate, cert_source: str) -> str:
         try:
             subject = cert.subject.rfc4514_string()
         except ValueError:
             subject = "<invalid subject>"
         return f"{cert_source} (subject={subject}, serial={cert.serial_number})"
 
-    def _get_cert_validity_error(self, cert, cert_source):
+    def _get_cert_validity_error(self, cert: x509.Certificate, cert_source: str) -> str | None:
         cert_description = self._get_cert_description(cert, cert_source)
         verification_time = self._get_cert_verification_time()
         if verification_time < cert.not_valid_before_utc:
@@ -374,12 +381,18 @@ class XMLVerifier(XMLSignatureProcessor):
             )
         return None
 
-    def _check_cert_validity(self, cert, cert_source):
+    def _check_cert_validity(self, cert: x509.Certificate, cert_source: str) -> None:
         msg = self._get_cert_validity_error(cert, cert_source)
         if msg is not None:
             raise InvalidCertificate(msg)
 
-    def _match_key_values(self, key_value, der_encoded_key_value, signing_cert, signature_alg):
+    def _match_key_values(
+        self,
+        key_value: etree._Element | None,
+        der_encoded_key_value: etree._Element | None,
+        signing_cert: x509.Certificate,
+        signature_alg: SignatureMethod,
+    ) -> None:
         if self.config.ignore_ambiguous_key_info is True:
             return
         cert_pub_key = signing_cert.public_key()
@@ -406,31 +419,31 @@ class XMLVerifier(XMLSignatureProcessor):
                     "DEREncodedKeyValue and validate using X509Data only."
                 )
 
-    def check_digest_alg_expected(self, digest_alg):
+    def check_digest_alg_expected(self, digest_alg: DigestAlgorithm) -> None:
         if digest_alg not in self.config.digest_algorithms:
             raise InvalidInput(f"Digest algorithm {digest_alg.name} forbidden by configuration")
 
-    def check_signature_alg_expected(self, signature_alg):
+    def check_signature_alg_expected(self, signature_alg: SignatureMethod) -> None:
         if signature_alg not in self.config.signature_methods:
             raise InvalidInput(f"Signature method {signature_alg.name} forbidden by configuration")
 
     def verify(
         self,
-        data,
+        data: str | bytes | stdlibElementTree.Element | etree._Element | etree._ElementTree,
         *,
-        x509_cert: str | x509.Certificate | None = None,
+        x509_cert: str | bytes | x509.Certificate | None = None,
         cert_subject_name: str | None = None,
-        cert_resolver: Callable | None = None,
+        cert_resolver: Callable[..., Sequence[str | bytes] | list[x509.Certificate]] | None = None,
         ca_pem_file: str | bytes | None = None,
         hmac_key: bytes | None = None,
         validate_schema: bool = True,
-        parser=None,
-        uri_resolver: Callable | None = None,
+        parser: etree.XMLParser | None = None,
+        uri_resolver: Callable[[str], etree._Element | bytes | None] | None = None,
         id_attribute: str | None = None,
         expect_config: SignatureConfiguration = _DEFAULT_SIGNATURE_CONFIG,
         ee_policy: x509.verification.ExtensionPolicy | None = None,
         ca_policy: x509.verification.ExtensionPolicy | None = None,
-        **deprecated_kwargs,
+        **deprecated_kwargs: Any,
     ) -> VerifyResult | list[VerifyResult]:
         """
         Verify the XML signature supplied in the data and return a list of :class:`VerifyResult` data structures
@@ -543,7 +556,7 @@ class XMLVerifier(XMLSignatureProcessor):
         self.config = expect_config
         if deprecated_kwargs:
             self.config = replace(expect_config, **deprecated_kwargs)
-        self._parser = parser
+        self._parser = parser  # type: ignore[assignment]
 
         if x509_cert or cert_resolver:
             self.config = replace(self.config, require_x509=True)
@@ -588,11 +601,11 @@ class XMLVerifier(XMLSignatureProcessor):
                 raise InvalidInput("Invalid HMACOutputLength") from exc
             if not signature_alg.name.startswith("HMAC_"):
                 raise InvalidInput("HMACOutputLength is only supported for HMAC signatures")
-            output_length = int(hmac_output_lengths[0].text)
+            output_length = int(cast(str, hmac_output_lengths[0].text))
             hash_bits = digest_algorithm_implementations[signature_alg]().digest_size * 8
             if output_length != hash_bits:
                 raise InvalidInput(f"HMACOutputLength must be {hash_bits} bits; truncated HMAC is not supported")
-        raw_signature = b64decode(signature_value.text)
+        raw_signature = b64decode(cast(str, signature_value.text))
         x509_data = signature.find("ds:KeyInfo/ds:X509Data", namespaces=namespaces)
         key_value = signature.find("ds:KeyInfo/ds:KeyValue", namespaces=namespaces)
         der_encoded_key_value = signature.find("ds:KeyInfo/dsig11:DEREncodedKeyValue", namespaces=namespaces)
@@ -604,7 +617,7 @@ class XMLVerifier(XMLSignatureProcessor):
             if self.x509_cert is None:
                 if x509_data is None:
                     raise InvalidInput("Expected a X.509 certificate based signature")
-                certs = [cert.text for cert in self._findall(x509_data, "X509Certificate")]
+                certs = [cast(str, cert.text) for cert in self._findall(x509_data, "X509Certificate")]
                 cert_chain_source = "X509Data/X509Certificate"
                 if len(certs) == 0:
                     x509_iss = x509_data.find("ds:X509IssuerSerial/ds:X509IssuerName", namespaces=namespaces)
@@ -620,7 +633,10 @@ class XMLVerifier(XMLSignatureProcessor):
                             raise InvalidCertificate("No certificate found for given X509 data")
                         cert_chain_source = "cert_resolver result"
                         if not all(isinstance(c, x509.Certificate) for c in cert_chain):
-                            cert_chain = [x509.load_pem_x509_certificate(add_pem_header(cert)) for cert in cert_chain]
+                            cert_chain = [
+                                x509.load_pem_x509_certificate(add_pem_header(cert))
+                                for cert in cast("Sequence[str | bytes]", cert_chain)
+                            ]
                     else:
                         msg = "Expected to find an X509Certificate element in the signature"
                         msg += " (X509SubjectName, X509SKI are not supported)"
@@ -633,10 +649,10 @@ class XMLVerifier(XMLSignatureProcessor):
                 )
 
                 try:
-                    signing_cert = cert_verifier.verify(cert_chain)
+                    signing_cert = cert_verifier.verify(cast(list[x509.Certificate], cert_chain))
                 except InvalidCertificate as exc:
                     if "valid at validation time" in str(exc):
-                        for index, cert in enumerate(cert_chain):
+                        for index, cert in enumerate(cast(list[x509.Certificate], cert_chain)):
                             self._check_cert_validity(cert, f"{cert_chain_source} certificate at index {index}")
                     raise
                 signing_cert_source = f"verified {cert_chain_source} signing certificate"
@@ -721,14 +737,14 @@ class XMLVerifier(XMLSignatureProcessor):
 
     def _verify_reference(
         self,
-        reference,
-        index,
-        root,
-        uri_resolver,
-        c14n_algorithm,
-        signature,
-        signature_key_used,
-    ):
+        reference: etree._Element,
+        index: int,
+        root: etree._Element,
+        uri_resolver: Callable[[str], etree._Element | bytes | None] | None,
+        c14n_algorithm: CanonicalizationMethod,
+        signature: etree._Element,
+        signature_key_used: bytes | CertificatePublicKeyTypes,
+    ) -> VerifyResult:
         signature_ref = self._get_signature(root)
         transforms = self._find(reference, "Transforms", require=False)
         digest_method_alg_name = self._find(reference, "DigestMethod").get("Algorithm")
@@ -736,18 +752,17 @@ class XMLVerifier(XMLSignatureProcessor):
         payload = self._resolve_reference(root, reference, uri_resolver=uri_resolver)
         if isinstance(payload, etree._Element):
             self._reject_manifests(payload)
-        if reference.get("URI") == "" or reference.get("URI").startswith("#"):
+        if reference.get("URI") == "" or cast(str, reference.get("URI")).startswith("#"):
             # XMLDSig 4.4.3.3: same-document references omit comments before applying transforms.
             etree.strip_tags(payload, etree.Comment)
-        payload_c14n = self._apply_transforms(
-            payload,
-            transforms_node=transforms,
-            signature=signature_ref,
+        payload_c14n = cast(
+            bytes,
+            self._apply_transforms(payload, transforms_node=transforms, signature=signature_ref),
         )
         digest_alg = DigestAlgorithm(digest_method_alg_name)
         self.check_digest_alg_expected(digest_alg)
 
-        if b64decode(digest_value.text) != self._get_digest(payload_c14n, digest_alg):
+        if b64decode(cast(str, digest_value.text)) != self._get_digest(payload_c14n, digest_alg):
             raise InvalidDigest(f"Digest mismatch for reference {index} ({reference.get('URI')})")
 
         # We return the signed XML (and only that) to ensure no access to unsigned data happens.
@@ -766,7 +781,7 @@ class XMLVerifier(XMLSignatureProcessor):
             signature_key = signature_key_used.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
         return VerifyResult(payload_c14n, payload_c14n_xml, signature, signature_key=signature_key)
 
-    def validate_schema(self, signature):
+    def validate_schema(self, signature: etree._Element) -> None:
         last_exception = None
         for schema in self.schemas():
             try:
@@ -778,7 +793,9 @@ class XMLVerifier(XMLSignatureProcessor):
             raise last_exception
         raise SignXMLException("Invalid state")
 
-    def _check_key_value_matches_cert_public_key(self, key_value, public_key, signature_alg: SignatureMethod):
+    def _check_key_value_matches_cert_public_key(
+        self, key_value: etree._Element, public_key: CertificatePublicKeyTypes, signature_alg: SignatureMethod
+    ) -> bool:
         if signature_alg in _public_key_types:
             # ML-DSA public keys use dsig11:DEREncodedKeyValue.
             return False
@@ -786,7 +803,7 @@ class XMLVerifier(XMLSignatureProcessor):
             ec_key_value = self._find(key_value, "dsig11:ECKeyValue")
             named_curve = self._find(ec_key_value, "dsig11:NamedCurve")
             pub_key = self._find(ec_key_value, "dsig11:PublicKey")
-            key_data = b64decode(pub_key.text)[1:]
+            key_data = b64decode(cast(str, pub_key.text))[1:]
             x = bytes_to_long(key_data[: len(key_data) // 2])
             y = bytes_to_long(key_data[len(key_data) // 2 :])
             curve_uri = named_curve.get("URI")
@@ -824,9 +841,14 @@ class XMLVerifier(XMLSignatureProcessor):
 
         raise NotImplementedError()
 
-    def _check_der_key_value_matches_cert_public_key(self, der_encoded_key_value, public_key, signature_alg):
+    def _check_der_key_value_matches_cert_public_key(
+        self,
+        der_encoded_key_value: etree._Element,
+        public_key: CertificatePublicKeyTypes,
+        signature_alg: SignatureMethod,
+    ) -> bool:
         # TODO: Add a test case for this functionality
-        der_public_key = load_der_public_key(b64decode(der_encoded_key_value.text))
+        der_public_key = load_der_public_key(b64decode(cast(str, der_encoded_key_value.text)))
 
         if signature_alg in _public_key_types:
             return der_public_key == public_key
@@ -876,8 +898,14 @@ class XMLVerifier(XMLSignatureProcessor):
 
         raise NotImplementedError()
 
-    def _get_long(self, element, query, require=True):
+    @overload
+    def _get_long(self, element: etree._Element, query: str, require: Literal[True] = True) -> int: ...
+
+    @overload
+    def _get_long(self, element: etree._Element, query: str, require: bool) -> int | None: ...
+
+    def _get_long(self, element: etree._Element, query: str, require: bool = True) -> int | None:
         result = self._find(element, query, require=require)
         if result is not None:
-            result = bytes_to_long(b64decode(result.text))
-        return result
+            result = bytes_to_long(b64decode(cast(str, result.text)))  # type: ignore[assignment]
+        return cast("int | None", result)

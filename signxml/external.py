@@ -34,7 +34,7 @@ class SigningRequest:
     signature_context: bytes = b""
     "The ML-DSA context string, up to 255 bytes. The default is empty."
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         _validate_signature_context(self.signature_algorithm, self.signature_context)
 
     @property
@@ -89,7 +89,7 @@ class ExternalSigningKey:
         *,
         public_key: rsa.RSAPublicKey | ec.EllipticCurvePublicKey | dsa.DSAPublicKey | _MLDSAPublicKey,
         signer: Callable[[SigningRequest], bytes],
-    ):
+    ) -> None:
         if not isinstance(
             public_key, (rsa.RSAPublicKey, ec.EllipticCurvePublicKey, dsa.DSAPublicKey, *_public_key_types.values())
         ):

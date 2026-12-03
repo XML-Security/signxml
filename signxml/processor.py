@@ -3,8 +3,9 @@ from __future__ import annotations
 import importlib.resources
 import logging
 import threading
+from collections.abc import Callable
 from functools import lru_cache
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal, cast, overload
 from warnings import warn
 from xml.etree import ElementTree as stdlibElementTree
 
@@ -35,21 +36,21 @@ class XMLProcessor:
     _default_parser, _parser = None, None
 
     @classmethod
-    def schemas(cls):
+    def schemas(cls) -> list[etree.XMLSchema]:
         with cls._schemas_lock:
             if "_schemas" not in cls.__dict__:
                 cls._schemas = [get_schema(schema_file) for schema_file in cls.schema_files]
         return cls._schemas
 
     @property
-    def parser(self):
+    def parser(self) -> etree.XMLParser:
         if self._parser is None:
             if self._default_parser is None:
                 self._default_parser = etree.XMLParser(resolve_entities=False)
             return self._default_parser
         return self._parser
 
-    def _fromstring(self, xml_string, **kwargs):
+    def _fromstring(self, xml_string: str | bytes, **kwargs: Any) -> etree._Element:
         xml_node = etree.fromstring(xml_string, parser=self.parser, **kwargs)
         docinfo = etree.ElementTree(xml_node).docinfo
         if docinfo.internalDTD is not None or docinfo.externalDTD is not None:
@@ -58,10 +59,12 @@ class XMLProcessor:
             raise InvalidInput("Entities are not supported in XML input")
         return xml_node
 
-    def _tostring(self, xml_node, **kwargs):
-        return etree.tostring(xml_node, **kwargs)
+    def _tostring(self, xml_node: etree._Element | etree._ElementTree, **kwargs: Any) -> str | bytes:
+        return cast("str | bytes", etree.tostring(xml_node, **kwargs))
 
-    def get_root(self, data):
+    def get_root(
+        self, data: str | bytes | stdlibElementTree.Element | etree._Element | etree._ElementTree
+    ) -> etree._Element:
         if isinstance(data, (str, bytes)):
             return self._fromstring(data)
         elif isinstance(data, stdlibElementTree.Element):
@@ -105,13 +108,23 @@ class XMLSignatureProcessor(XMLProcessor):
 
     id_attributes: tuple[str, ...] = ("Id", "ID", "id", "xml:id")
 
-    def _get_digest(self, data, algorithm: DigestAlgorithm):
+    def _get_digest(self, data: bytes, algorithm: DigestAlgorithm) -> bytes:
         algorithm_implementation = digest_algorithm_implementations[algorithm]()
         hasher = Hash(algorithm=algorithm_implementation)
         hasher.update(data)
         return hasher.finalize()
 
-    def _find(self, element, query, require=True, xpath=""):
+    @overload
+    def _find(
+        self, element: etree._Element, query: str, require: Literal[True] = True, xpath: str = ""
+    ) -> etree._Element: ...
+
+    @overload
+    def _find(self, element: etree._Element, query: str, require: bool, xpath: str = "") -> etree._Element | None: ...
+
+    def _find(
+        self, element: etree._Element, query: str, require: bool = True, xpath: str = ""
+    ) -> etree._Element | None:
         namespace = "ds"
         if ":" in query:
             namespace, _, query = query.partition(":")
@@ -122,13 +135,18 @@ class XMLSignatureProcessor(XMLProcessor):
             raise InvalidInput(f"Expected to find XML element {query} in {element.tag} using XPath {expression}")
         return result
 
-    def _findall(self, element, query, xpath=""):
+    def _findall(self, element: etree._Element, query: str, xpath: str = "") -> list[etree._Element]:
         namespace = "ds"
         if ":" in query:
             namespace, _, query = query.partition(":")
         return element.findall(f"{xpath}{namespace}:{query}", namespaces=namespaces)
 
-    def _c14n(self, nodes, algorithm: CanonicalizationMethod, inclusive_ns_prefixes=None):
+    def _c14n(
+        self,
+        nodes: etree._Element | list[etree._Element],
+        algorithm: CanonicalizationMethod,
+        inclusive_ns_prefixes: list[str] | None = None,
+    ) -> bytes:
         exclusive, with_comments = False, False
 
         if algorithm.value.startswith("http://www.w3.org/2001/10/xml-exc-c14n#"):
@@ -161,7 +179,12 @@ class XMLSignatureProcessor(XMLProcessor):
         logger.debug("Canonicalized string (exclusive=%s, with_comments=%s): %s", exclusive, with_comments, c14n)
         return c14n
 
-    def _resolve_reference(self, doc_root, reference, uri_resolver=None):
+    def _resolve_reference(
+        self,
+        doc_root: etree._Element,
+        reference: etree._Element | dict[str, str],
+        uri_resolver: Callable[[str], etree._Element | bytes | None] | None = None,
+    ) -> etree._Element | bytes:
         uri = reference.get("URI")
         if uri is None:
             raise InvalidInput("References without URIs are not supported")
@@ -173,7 +196,7 @@ class XMLSignatureProcessor(XMLProcessor):
         elif uri.startswith("#"):
             for id_attribute in self.id_attributes:
                 xpath_query = f"//*[@*[local-name() = '{id_attribute}']=$uri]"
-                results = doc_root.xpath(xpath_query, uri=uri.lstrip("#"))
+                results = cast(list[etree._Element], doc_root.xpath(xpath_query, uri=uri.lstrip("#")))
                 if len(results) > 1:
                     raise InvalidInput(f"Ambiguous reference URI {uri} resolved to {len(results)} nodes")
                 elif len(results) == 1:
