@@ -168,19 +168,6 @@ the ML-DSA algorithm (https://en.wikipedia.org/wiki/ML-DSA), for example:
     invoice = XMLVerifier().verify(signed_invoice, x509_cert=cert, expect_config=config).signed_xml
     assert invoice.tag == "Invoice"
 
-SignXML supports all three parameter sets of the Module-Lattice-Based Digital Signature Algorithm standardized in
-`FIPS 204 <https://csrc.nist.gov/pubs/fips/204/final>`_. Their XML signature method URIs are defined in
-`section 3.3.15 of the XML Security URIs Internet-Draft <https://datatracker.ietf.org/doc/html/draft-eastlake-rfc9231bis-xmlsec-uris-11#section-3.3.15>`_.
-
-* ``http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44``
-* ``http://www.w3.org/2026/08/xmldsig-more#ml-dsa-65``
-* ``http://www.w3.org/2026/08/xmldsig-more#ml-dsa-87``
-
-W3C allocated the namespace, and the XML Security Library uses these identifiers in its signed test documents.
-Formal IANA registration is pending. See the `W3C namespace allocation <https://www.w3.org/2026/08/xmldsig-more>`_,
-`XML Security Library's signed example <https://github.com/lsh123/xmlsec/blob/74e9c1d14209576111370c28d34d640f6a6e89c8/tests/aleksey-xmldsig-01/enveloped-sha512-mldsa44.xml>`_, and
-`IANA XML Security URIs registry <https://www.iana.org/assignments/xml-security-uris/>`_.
-
 Signing with external private keys
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -190,12 +177,11 @@ The callback receives an immutable ``SigningRequest`` with:
 
 * ``data``: canonicalized SignedInfo, after reference digests and annotations have been added.
 * ``signature_algorithm``: the requested ``SignatureMethod``, including hash and padding requirements.
-* ``hash_algorithm`` and ``digest`` give the hash algorithm and the hash of ``data`` for methods that support digest mode.
-* ``signature_context`` carries the application context for ML-DSA.
+* ``hash_algorithm``: the corresponding cryptography hash algorithm.
+* ``digest``: the hash of ``data`` using the signature method's hash, independent of the document reference digest algorithm.
 
 Use ``data`` for message-mode providers or ``digest`` for digest-mode providers. Do not hash ``digest`` again.
-For ML-DSA, pass ``data`` and ``signature_context`` to the provider's pure ML-DSA signing operation.
-Return raw RSA or ML-DSA signature bytes or ASN.1 DER signatures for ECDSA/DSA, following cryptography's conventions.
+Return raw RSA signature bytes or ASN.1 DER signatures for ECDSA/DSA, following cryptography's conventions.
 SignXML handles XMLDSig encoding and base64. If a provider returns ECDSA/DSA in another format, its adapter must
 convert that format to DER before returning it. The callback must honor the requested algorithm or raise an error.
 
@@ -225,10 +211,10 @@ For example, an application with an authenticated AWS KMS client and an RSA sign
     signed_root = XMLSigner().sign(root, key=key)
 
 Pass ``cert=`` as usual when embedding an X.509 certificate or chain. Its first certificate must match the
-external public key. Without ``cert=`` or custom ``key_info=``, SignXML includes the public key in ``KeyValue``
-or, for ML-DSA, ``dsig11:DEREncodedKeyValue``. ``XAdESSigner`` accepts the same key object.
-External signing supports RSA PKCS#1 v1.5, RSA-PSS, ECDSA, DSA, and ML-DSA. It does not support HMAC or use
-``passphrase``. RSA-PSS requires MGF1 with the signature hash and a salt whose length equals that hash's digest size.
+external public key. Without ``cert=`` or custom ``key_info=``, SignXML includes the public key in KeyValue.
+``XAdESSigner`` accepts the same key object. External signing supports RSA PKCS#1 v1.5, RSA-PSS, ECDSA, and DSA;
+it does not support HMAC or use ``passphrase``. RSA-PSS requires MGF1 with the signature hash and a salt whose
+length equals that hash's digest size.
 
 Relaxing digital signature key usage extension validation for certificates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
