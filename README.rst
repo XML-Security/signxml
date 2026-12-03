@@ -186,16 +186,6 @@ the referenced document. An optional ``signature_context`` of up to 255 bytes bi
 or protocol. Omitting it when signing uses the empty context. Set it on ``SignatureConfiguration`` to require the
 context your application expects.
 
-For a bare ML-DSA key, SignXML writes the public key as a DER-encoded SubjectPublicKeyInfo in
-``dsig11:DEREncodedKeyValue``. To verify a bare-key signature, set ``require_x509=False`` and check the returned
-``signature_key`` against a trusted public key before using the signed data. For certificate-based signatures,
-pass ``cert=`` when signing, as above.
-
-ML-DSA signing and verification with OpenSSL require ``cryptography`` 48 or later built against OpenSSL 3.5 or
-later. Loading an ML-DSA public key from an X.509 certificate requires ``cryptography`` 49 or later. Certificate
-chain validation with ML-DSA requires version 50 or later. See the
-`cryptography changelog <https://cryptography.io/en/stable/changelog/>`_.
-
 Signing with external private keys
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
