@@ -28,12 +28,19 @@ from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any, ClassVar, cast
+from xml.etree import ElementTree as stdlibElementTree
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from lxml.etree import SubElement, _Element
+from lxml.etree import SubElement, _Element, _ElementTree
 
-from .. import SignatureConfiguration, VerifyResult, XMLSignatureProcessor, XMLSigner, XMLVerifier
+from .. import (  # type: ignore[attr-defined]
+    SignatureConfiguration,
+    VerifyResult,
+    XMLSignatureProcessor,
+    XMLSigner,
+    XMLVerifier,
+)
 from ..algorithms import DigestAlgorithm, digest_algorithm_implementations
 from ..exceptions import InvalidDigest, InvalidInput
 from ..util import SigningSettings, add_pem_header, ds_tag, ensure_str, namespaces, xades_tag
@@ -48,7 +55,7 @@ def _with_parent_signature(
     wrapped: Callable[Concatenate[XMLSigner, _P], _Element],
 ) -> Callable[[Callable[..., _Element]], Callable[Concatenate[XMLSigner, _P], _Element]]:
     def decorator(wrapper: Callable[..., _Element]) -> Callable[Concatenate[XMLSigner, _P], _Element]:
-        return cast(Any, wraps(wrapped)(wrapper))
+        return cast("Callable[Concatenate[XMLSigner, _P], _Element]", wraps(wrapped)(wrapper))
 
     return decorator
 
@@ -122,9 +129,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     def __init__(
         self,
         signature_policy: XAdESSignaturePolicy | None = None,
-        claimed_roles: list | None = None,
+        claimed_roles: list[str] | None = None,
         data_object_format: XAdESDataObjectFormat | None = None,
-        **xml_signer_args,
+        **xml_signer_args: Any,
     ) -> None:
         super().__init__(**xml_signer_args)
         if self.sign_alg.name.startswith("HMAC_"):
@@ -149,10 +156,15 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         self.namespaces.update(xades=namespaces.xades)
 
     @_with_parent_signature(XMLSigner.sign)
-    def sign(self, data, always_add_key_value: bool = True, **kwargs: Any) -> _Element:
+    def sign(
+        self,
+        data: str | bytes | _Element | _ElementTree | stdlibElementTree.Element,
+        always_add_key_value: bool = True,
+        **kwargs: Any,
+    ) -> _Element:
         return super().sign(data=data, always_add_key_value=always_add_key_value, **kwargs)
 
-    def _get_token(self, length=4):
+    def _get_token(self, length: int = 4) -> str | None:  # type: ignore[return]
         for _ in range(9000):
             token = secrets.token_hex(length).upper()
             if token in self._tokens_used:
@@ -160,7 +172,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             self._tokens_used[token] = True
             return token
 
-    def _build_xades_ds_object(self, sig_root, signing_settings: SigningSettings):
+    def _build_xades_ds_object(self, sig_root: _Element, signing_settings: SigningSettings) -> None:
         ds_object = SubElement(sig_root, ds_tag("Object"), nsmap=self.namespaces)
         sig_root.append(ds_object)
         if "Id" not in sig_root.attrib:
@@ -193,7 +205,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         )
         self._add_reference_to_signed_info(sig_root, key_info)
 
-    def _add_reference_to_signed_info(self, sig_root, node_to_reference, **attrs):
+    def _add_reference_to_signed_info(self, sig_root: _Element, node_to_reference: _Element, **attrs: str) -> None:
         signed_info = self._find(sig_root, "SignedInfo")
         reference = SubElement(signed_info, ds_tag("Reference"), nsmap=self.namespaces)
         reference.set("URI", f"#{node_to_reference.get('Id')}")
@@ -205,12 +217,16 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         digest = self._get_digest(node_to_reference_c14n, algorithm=self.digest_alg)
         digest_value_node.text = b64encode(digest).decode()
 
-    def add_signing_time(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
+    def add_signing_time(
+        self, signed_signature_properties: _Element, sig_root: _Element, signing_settings: SigningSettings
+    ) -> None:
         signing_time = SubElement(signed_signature_properties, xades_tag("SigningTime"), nsmap=self.namespaces)
         # TODO: make configurable
         signing_time.text = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
-    def add_signing_certificate(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
+    def add_signing_certificate(
+        self, signed_signature_properties: _Element, sig_root: _Element, signing_settings: SigningSettings
+    ) -> None:
         # Emit both legacy SigningCertificate (SHA1 + IssuerSerial) and SigningCertificateV2
         signing_cert_v2 = SubElement(
             signed_signature_properties, xades_tag("SigningCertificateV2"), nsmap=self.namespaces
@@ -265,7 +281,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             # issuer_serial_v2 = SubElement(cert_node, xades_tag("IssuerSerialV2"), nsmap=self.namespaces)
             # issuer_serial_v2.text = b64encode(issuer_serial_bytes).decode()
 
-    def add_signature_policy_identifier(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
+    def add_signature_policy_identifier(
+        self, signed_signature_properties: _Element, sig_root: _Element, signing_settings: SigningSettings
+    ) -> None:
         if self.signature_policy is not None:
             signature_policy_identifier = SubElement(
                 signed_signature_properties, xades_tag("SignaturePolicyIdentifier"), nsmap=self.namespaces
@@ -284,11 +302,15 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             digest_value_node = SubElement(sig_policy_hash, ds_tag("DigestValue"), nsmap=self.namespaces)
             digest_value_node.text = self.signature_policy.DigestValue
 
-    def add_signature_production_place(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
+    def add_signature_production_place(
+        self, signed_signature_properties: _Element, sig_root: _Element, signing_settings: SigningSettings
+    ) -> None:
         # SignatureProductionPlace or SignatureProductionPlaceV2
         pass
 
-    def add_signer_role(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
+    def add_signer_role(
+        self, signed_signature_properties: _Element, sig_root: _Element, signing_settings: SigningSettings
+    ) -> None:
         # SignerRole or SignerRoleV2
         if not self.claimed_roles:
             return
@@ -298,7 +320,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             claimed_role_node = SubElement(claimed_roles, xades_tag("ClaimedRole"), nsmap=self.namespaces)
             claimed_role_node.text = claimed_role
 
-    def add_data_object_format(self, signed_data_object_properties, sig_root, signing_settings: SigningSettings):
+    def add_data_object_format(
+        self, signed_data_object_properties: _Element, sig_root: _Element, signing_settings: SigningSettings
+    ) -> None:
         signed_info = self._find(sig_root, "ds:SignedInfo")
         reference = self._find(signed_info, "ds:Reference")
         if "Id" not in reference.attrib:
@@ -324,7 +348,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
 
     # TODO: document/support SignatureTimeStamp / timestamp attestation
     # SignatureTimeStamp is required by certain profiles but is an unsigned property
-    def _verify_signing_time(self, verify_result: VerifyResult):
+    def _verify_signing_time(self, verify_result: VerifyResult) -> None:
         pass
 
     def _get_cert_public_key(self, cert: x509.Certificate) -> bytes:
@@ -348,10 +372,10 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
 
     def _verify_cert_digest(
         self,
-        signing_cert_node,
+        signing_cert_node: _Element,
         certs: list[x509.Certificate],
         signing_cert: x509.Certificate | None,
-    ):
+    ) -> None:
         if len(certs) == 0:
             raise InvalidInput("Expected to find an X509Certificate element in the signature")
 
@@ -361,7 +385,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             digest_value = self._find(cert_digest, "DigestValue")
             # check spec for specific method of retrieving cert
             digest_alg_impl = digest_algorithm_implementations[digest_alg]()
-            digest_value_bytes = b64decode(digest_value.text)
+            digest_value_bytes = b64decode(cast(str, digest_value.text))
             if not any(digest_value_bytes == candidate.fingerprint(digest_alg_impl) for candidate in certs):
                 raise InvalidDigest("Digest mismatch for certificate digest")
 
@@ -372,16 +396,16 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             ):
                 raise InvalidDigest("Digest mismatch for signing certificate digest")
 
-    def _verify_cert_digests(self, verify_result: VerifyResult):
+    def _verify_cert_digests(self, verify_result: VerifyResult) -> None:
         certs = []
         for x509_data in self._findall(verify_result.signature_xml, "ds:KeyInfo/ds:X509Data"):
             for cert in self._findall(x509_data, "X509Certificate"):
-                certs.append(x509.load_pem_x509_certificate(add_pem_header(cert.text)))
+                certs.append(x509.load_pem_x509_certificate(add_pem_header(cast(str, cert.text))))
         signing_cert = self._find_signing_cert(verify_result, certs)
         if signing_cert is not None:
             self._add_cert_if_missing(certs, signing_cert)
 
-        signed_signature_props = self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
+        signed_signature_props = self._find(cast(_Element, verify_result.signed_xml), "xades:SignedSignatureProperties")
         signing_cert_node = self._find(signed_signature_props, "xades:SigningCertificate", require=False)
         signing_cert_v2_node = self._find(signed_signature_props, "xades:SigningCertificateV2", require=False)
         if signing_cert_node is None and signing_cert_v2_node is None:
@@ -393,8 +417,10 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         elif signing_cert_v2_node is not None:
             self._verify_cert_digest(signing_cert_v2_node, certs=certs, signing_cert=signing_cert)
 
-    def _verify_signature_policy(self, verify_result: VerifyResult, expect_signature_policy: XAdESSignaturePolicy):
-        signed_signature_props = self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
+    def _verify_signature_policy(
+        self, verify_result: VerifyResult, expect_signature_policy: XAdESSignaturePolicy
+    ) -> None:
+        signed_signature_props = self._find(cast(_Element, verify_result.signed_xml), "xades:SignedSignatureProperties")
         signature_policy_id = self._find(
             signed_signature_props, "xades:SignaturePolicyIdentifier/xades:SignaturePolicyId"
         )
@@ -413,21 +439,21 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
                 f"but found {digest_alg}"
             )
         digest_value = self._find(sig_policy_hash, "DigestValue")
-        if b64decode(digest_value.text) != b64decode(expect_signature_policy.DigestValue):
+        if b64decode(cast(str, digest_value.text)) != b64decode(expect_signature_policy.DigestValue):
             raise InvalidInput("Digest mismatch for signature policy hash")
 
-    def _verify_signed_properties(self, verify_result):
+    def _verify_signed_properties(self, verify_result: VerifyResult) -> _Element:
         self._verify_signing_time(verify_result)
         self._verify_cert_digests(verify_result)
         if self.expect_signature_policy is not None:
             self._verify_signature_policy(
                 verify_result=verify_result, expect_signature_policy=self.expect_signature_policy
             )
-        return self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
+        return self._find(cast(_Element, verify_result.signed_xml), "xades:SignedSignatureProperties")
 
     def verify(
         self,
-        data,
+        data: str | bytes | _Element | _ElementTree | stdlibElementTree.Element,
         *,
         expect_signature_policy: XAdESSignaturePolicy | None = None,
         expect_config: SignatureConfiguration = _DEFAULT_XADES_SIGNATURE_CONFIG,
@@ -458,7 +484,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         for i, verify_result in enumerate(verify_results):
             if verify_result.signed_xml is None:
                 continue
-            if verify_result.signed_xml.tag == xades_tag("SignedProperties"):
+            if verify_result.signed_xml.tag == xades_tag("SignedProperties"):  # type: ignore[comparison-overlap]
                 verify_results[i] = XAdESVerifyResult(
                     signed_data=verify_result.signed_data,
                     signed_xml=verify_result.signed_xml,

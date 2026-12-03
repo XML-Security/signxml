@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterable
 from enum import Enum
-from typing import Callable, cast
+from typing import NoReturn, cast
 
 from cryptography.hazmat.primitives import hashes
 
 from .exceptions import InvalidInput
+
+if sys.version_info >= (3, 11):
+    from typing import Self
+else:
+    from typing_extensions import Self
 
 
 class SignatureConstructionMethod(Enum):
@@ -39,19 +45,19 @@ class SignatureConstructionMethod(Enum):
 
 class FragmentLookupMixin:
     @classmethod
-    def from_fragment(cls, fragment):
+    def from_fragment(cls, fragment: str) -> Self:
         for i in cast(Iterable[Enum], cls):
             if i.value.endswith("#" + fragment):
-                return i
+                return cast(Self, i)
         raise InvalidInput(f"Unrecognized {cls.__name__} identifier fragment: {fragment}")
 
 
 class InvalidInputErrorMixin:
     @classmethod
-    def _missing_(cls, value):
+    def _missing_(cls, value: object) -> NoReturn:
         raise InvalidInput(f"Unrecognized {cls.__name__}: {value}")
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         enum_self = cast(Enum, self)
         return f"{self.__class__.__name__}.{enum_self.name}"
 
@@ -76,7 +82,7 @@ class DigestAlgorithm(FragmentLookupMixin, InvalidInputErrorMixin, Enum):
     "See `SHA1 deprecation`_."
 
     @property
-    def implementation(self) -> Callable:
+    def implementation(self) -> type[hashes.HashAlgorithm]:
         """
         The cryptography callable that implements the specified algorithm.
         """

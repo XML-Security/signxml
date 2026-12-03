@@ -11,13 +11,16 @@ import re
 import struct
 import textwrap
 from base64 import b64decode, b64encode
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime
+from os import PathLike
+from typing import Any, Literal, cast, overload
 
 import certifi
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, hmac
-from lxml.etree import QName
+from lxml.etree import QName, _Element
 
 from ..exceptions import InvalidCertificate
 
@@ -25,10 +28,10 @@ PEM_HEADER = "-----BEGIN CERTIFICATE-----"
 PEM_FOOTER = "-----END CERTIFICATE-----"
 
 
-class Namespace(dict):
-    def __getattr__(self, a):
+class Namespace(dict):  # type: ignore[type-arg]
+    def __getattr__(self, a: str) -> str:
         try:
-            return dict.__getitem__(self, a)
+            return cast(str, dict.__getitem__(self, a))
         except KeyError:
             raise AttributeError(a) from None
 
@@ -47,23 +50,23 @@ namespaces = Namespace(
 )
 
 
-def ds_tag(tag):
+def ds_tag(tag: str) -> QName:
     return QName(namespaces.ds, tag)
 
 
-def dsig11_tag(tag):
+def dsig11_tag(tag: str) -> QName:
     return QName(namespaces.dsig11, tag)
 
 
-def ec_tag(tag):
+def ec_tag(tag: str) -> QName:
     return QName(namespaces.ec, tag)
 
 
-def xades_tag(tag):
+def xades_tag(tag: str) -> QName:
     return QName(namespaces.xades, tag)
 
 
-def xades141_tag(tag):
+def xades141_tag(tag: str) -> QName:
     return QName(namespaces.xades141, tag)
 
 
@@ -73,26 +76,50 @@ class SigningSettings:
     key_name: str | None
     key_info: Any
     always_add_key_value: bool
-    cert_chain: list | None
+    cert_chain: list | None  # type: ignore[type-arg]
 
 
-def ensure_bytes(x, encoding="utf-8", none_ok=False):
+@overload
+def ensure_bytes(x: str | bytes, encoding: str = "utf-8", none_ok: bool = False) -> bytes: ...
+
+
+@overload
+def ensure_bytes(x: None, encoding: str, none_ok: Literal[True]) -> None: ...
+
+
+@overload
+def ensure_bytes(x: None, encoding: str = "utf-8", *, none_ok: Literal[True]) -> None: ...
+
+
+def ensure_bytes(x: str | bytes | None, encoding: str = "utf-8", none_ok: bool = False) -> bytes | None:
     if none_ok is True and x is None:
         return x
     if not isinstance(x, bytes):
-        x = x.encode(encoding)
+        x = cast(str, x).encode(encoding)
     return x
 
 
-def ensure_str(x, encoding="utf-8", none_ok=False):
+@overload
+def ensure_str(x: str | bytes | bytearray, encoding: str = "utf-8", none_ok: bool = False) -> str: ...
+
+
+@overload
+def ensure_str(x: None, encoding: str, none_ok: Literal[True]) -> None: ...
+
+
+@overload
+def ensure_str(x: None, encoding: str = "utf-8", *, none_ok: Literal[True]) -> None: ...
+
+
+def ensure_str(x: str | bytes | bytearray | None, encoding: str = "utf-8", none_ok: bool = False) -> str | None:
     if none_ok is True and x is None:
         return x
     if not isinstance(x, str):
-        x = x.decode(encoding)
+        x = cast("bytes | bytearray", x).decode(encoding)
     return x
 
 
-def bytes_to_long(s):
+def bytes_to_long(s: bytes | bytearray | memoryview | int) -> int:
     """bytes_to_long(string) : long
     Convert a byte string to a long integer.
 
@@ -113,7 +140,7 @@ def bytes_to_long(s):
     return acc
 
 
-def long_to_bytes(n, blocksize=0):
+def long_to_bytes(n: int, blocksize: int = 0) -> bytes:
     """long_to_bytes(n:long, blocksize:int) : string
     Convert a long integer to a byte string.
 
@@ -143,7 +170,7 @@ def long_to_bytes(n, blocksize=0):
     return s
 
 
-def bits_to_bytes_unit(num_of_bits):
+def bits_to_bytes_unit(num_of_bits: int) -> int:
     """bits_to_bytes_unit(num_of_bits:int) : int
     Convert the unit of measurement for the argument from bits to bytes.
 
@@ -157,14 +184,14 @@ pem_regexp = re.compile(
 )
 
 
-def strip_pem_header(cert):
+def strip_pem_header(cert: str | bytes) -> str:
     search_res = re.search(pem_regexp, ensure_str(cert))
     if search_res:
         return search_res.group(1).replace("\r", "")
     return ensure_str(cert).replace("\r", "")
 
 
-def add_pem_header(bare_base64_cert):
+def add_pem_header(bare_base64_cert: str | bytes) -> bytes:
     bare_base64_cert = ensure_str(bare_base64_cert)
     if bare_base64_cert.startswith(PEM_HEADER):
         return bare_base64_cert.encode()
@@ -172,17 +199,17 @@ def add_pem_header(bare_base64_cert):
     return cert_with_header.encode()
 
 
-def iterate_pem(certs):
+def iterate_pem(certs: str | bytes) -> Iterator[str]:
     yield from re.findall(pem_regexp, ensure_str(certs))
 
 
-def hmac_sha1(key, message):
+def hmac_sha1(key: bytes, message: bytes) -> bytes:
     hasher = hmac.HMAC(key, hashes.SHA1())
     hasher.update(message)
     return hasher.finalize()
 
 
-def raw_p_sha1(secret, seed, sizes=()):
+def raw_p_sha1(secret: bytes, seed: bytes, sizes: Collection[int] = ()) -> tuple[bytes, ...]:
     """
     Derive one or more keys from secret and seed.
     (See specs part 6, 6.7.5 and RFC 2246 - TLS v1.0)
@@ -209,7 +236,7 @@ def raw_p_sha1(secret, seed, sizes=()):
     return tuple(parts)
 
 
-def p_sha1(client_b64_bytes, server_b64_bytes):
+def p_sha1(client_b64_bytes: str | bytes, server_b64_bytes: str | bytes) -> str:
     client_bytes, server_bytes = b64decode(client_b64_bytes), b64decode(server_b64_bytes)
     return b64encode(raw_p_sha1(client_bytes, server_bytes, (len(client_bytes), len(server_bytes)))[0]).decode()
 
@@ -230,7 +257,13 @@ class X509CertChainVerifier:
     contact SignXML maintainers.
     """
 
-    def __init__(self, ca_pem_file=None, verification_time=None, ee_policy=None, ca_policy=None):
+    def __init__(
+        self,
+        ca_pem_file: str | bytes | PathLike[str] | PathLike[bytes] | None = None,
+        verification_time: datetime | None = None,
+        ee_policy: x509.verification.ExtensionPolicy | None = None,
+        ca_policy: x509.verification.ExtensionPolicy | None = None,
+    ) -> None:
         if ca_pem_file is None:
             ca_pem_file = certifi.where()
         self.ca_pem_file = ca_pem_file
@@ -250,28 +283,30 @@ class X509CertChainVerifier:
         else:
             self.ca_policy = self.get_default_ca_policy()
 
-    def validate_key_usage(self, policy, cert, key_usage):
+    def validate_key_usage(
+        self, policy: x509.verification.Policy, cert: x509.Certificate, key_usage: x509.KeyUsage
+    ) -> None:
         if not key_usage.digital_signature:
             raise ValueError("certificate KeyUsage does not allow digitalSignature")
 
-    def get_default_ee_policy(self):
+    def get_default_ee_policy(self) -> x509.verification.ExtensionPolicy:
         return x509.verification.ExtensionPolicy.permit_all().require_present(
             x509.KeyUsage,
             x509.verification.Criticality.AGNOSTIC,
             self.validate_key_usage,
         )
 
-    def get_default_ca_policy(self):
+    def get_default_ca_policy(self) -> x509.verification.ExtensionPolicy:
         return x509.verification.ExtensionPolicy.webpki_defaults_ca()
 
     @property
-    def store(self):
+    def store(self) -> x509.verification.Store:
         with open(self.ca_pem_file, "rb") as pems:
             certs = x509.load_pem_x509_certificates(pems.read())
         return x509.verification.Store(certs)
 
     @property
-    def builder(self):
+    def builder(self) -> x509.verification.PolicyBuilder:
         builder = x509.verification.PolicyBuilder()
         builder = builder.store(self.store)
         builder = builder.extension_policies(
@@ -283,15 +318,15 @@ class X509CertChainVerifier:
         return builder
 
     @property
-    def verifier(self):
+    def verifier(self) -> x509.verification.ClientVerifier:
         return self.builder.build_client_verifier()
 
-    def _do_verify(self, cert_chain):
+    def _do_verify(self, cert_chain: list[x509.Certificate]) -> x509.Certificate:
         leaf, intermediates = cert_chain[0], cert_chain[1:]
         result = self.verifier.verify(leaf=leaf, intermediates=intermediates)
         return result.chain[0]
 
-    def verify(self, cert_chain):
+    def verify(self, cert_chain: list[x509.Certificate]) -> x509.Certificate:
         try:
             return self._do_verify(cert_chain)
         except x509.verification.VerificationError:
@@ -301,7 +336,7 @@ class X509CertChainVerifier:
                 raise InvalidCertificate(e)
 
 
-def _remove_sig(signature, idempotent=False):
+def _remove_sig(signature: _Element, idempotent: bool = False) -> None:
     """
     Remove the signature node from its parent, keeping any tail element.
     This is needed for eneveloped signatures.

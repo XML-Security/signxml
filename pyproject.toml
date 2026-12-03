@@ -60,6 +60,9 @@ source = "vcs"
 [tool.black]
 line-length = 120
 
+[tool.mypy]
+strict = true
+
 [tool.isort]
 profile = "black"
 line_length = 120

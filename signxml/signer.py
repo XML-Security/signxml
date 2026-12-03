@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Optional, cast
+from xml.etree import ElementTree as stdlibElementTree
 
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, rsa, utils
 from cryptography.hazmat.primitives.asymmetric.padding import MGF1, PSS, PKCS1v15
 from cryptography.hazmat.primitives.hmac import HMAC
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
-from lxml.etree import Comment, Element, QName, SubElement, _Element, strip_tags
+from lxml.etree import Comment, Element, QName, SubElement, _Element, _ElementTree, strip_tags
 
 from ._mldsa import _MLDSAPrivateKey, _private_key_types, _validate_signature_context
 from .algorithms import (
@@ -57,7 +59,7 @@ class SignatureReference:
     signature itself.
     """
 
-    inclusive_ns_prefixes: list | None = None
+    inclusive_ns_prefixes: list | None = None  # type: ignore[type-arg]
     """
     When using exclusive XML canonicalization, use this parameter to provide a list of XML namespace prefixes whose
     declarations should be preserved when canonicalizing the reference value (**InclusiveNamespaces PrefixList**).
@@ -85,7 +87,7 @@ class XMLSigner(XMLSignatureProcessor):
         Optional ML-DSA context of up to 255 bytes. A non-empty context is included in SignatureMethod.
     """
 
-    signature_annotators: list
+    signature_annotators: list  # type: ignore[type-arg]
     """
     A list of callables that will be called at signature creation time to annotate the content to be signed before
     signing. You can use this to register a custom signature decorator as follows:
@@ -109,7 +111,7 @@ class XMLSigner(XMLSignatureProcessor):
         c14n_algorithm: CanonicalizationMethod | str = CanonicalizationMethod.CANONICAL_XML_1_1,
         *,
         signature_context: bytes = b"",
-    ):
+    ) -> None:
         if method is None or method not in SignatureConstructionMethod:
             raise InvalidInput(f"Unknown signature construction method {method}")
         self.construction_method = method
@@ -129,7 +131,7 @@ class XMLSigner(XMLSignatureProcessor):
         self._parser = None
         self.signature_annotators = [self._add_key_info]
 
-    def _ds_tag(self, tag):
+    def _ds_tag(self, tag: str) -> QName:
         """
         Create a QName for the ds namespace, respecting the configured namespace mapping.
 
@@ -144,14 +146,14 @@ class XMLSigner(XMLSignatureProcessor):
             return QName(None, tag)
         return ds_tag(tag)
 
-    def check_deprecated_methods(self):
+    def check_deprecated_methods(self) -> None:
         if "SHA1" in self.sign_alg.name or "SHA1" in self.digest_alg.name:
             msg = "SHA1-based algorithms are not supported in the default configuration because they are not secure"
             raise InvalidInput(msg)
 
     def sign(
         self,
-        data,
+        data: str | bytes | _Element | _ElementTree | stdlibElementTree.Element,
         *,
         key: str
         | bytes
@@ -162,7 +164,7 @@ class XMLSigner(XMLSignatureProcessor):
         | ExternalSigningKey
         | None = None,
         passphrase: bytes | None = None,
-        cert: str | list[str] | list[x509.Certificate] | None = None,
+        cert: str | bytes | Iterable[str | bytes | x509.Certificate] | None = None,
         reference_uri: str | list[str] | list[SignatureReference] | None = None,
         key_name: str | None = None,
         key_info: _Element | None = None,
@@ -350,9 +352,11 @@ class XMLSigner(XMLSignatureProcessor):
 
         return doc_root if self.construction_method == SignatureConstructionMethod.enveloped else sig_root
 
-    def _get_cert_chain(self, cert):
+    def _get_cert_chain(
+        self, cert: str | bytes | Iterable[str | bytes | x509.Certificate] | None
+    ) -> list[str | bytes | x509.Certificate] | None:
         if isinstance(cert, (str, bytes)):
-            cert_chain = list(iterate_pem(cert))
+            cert_chain = cast("list[str | bytes | x509.Certificate]", list(iterate_pem(cert)))
             if len(cert_chain) == 0:
                 raise InvalidInput("No PEM-encoded certificates found in string cert input data")
         elif cert is None:
@@ -374,7 +378,9 @@ class XMLSigner(XMLSignatureProcessor):
 
         return cert_chain
 
-    def _preprocess_reference_uri(self, reference_uris):
+    def _preprocess_reference_uri(
+        self, reference_uris: str | list[str] | list[SignatureReference] | None
+    ) -> list[SignatureReference] | None:
         if reference_uris is None:
             return None
         if isinstance(reference_uris, (str, bytes)):
@@ -384,7 +390,7 @@ class XMLSigner(XMLSignatureProcessor):
         ]
         return references
 
-    def _add_key_info(self, sig_root, signing_settings: SigningSettings):
+    def _add_key_info(self, sig_root: _Element, signing_settings: SigningSettings) -> None:
         if self.sign_alg.name.startswith("HMAC_"):
             return
         if signing_settings.key_info is None:
@@ -408,7 +414,9 @@ class XMLSigner(XMLSignatureProcessor):
         else:
             sig_root.append(signing_settings.key_info)
 
-    def _get_c14n_inputs_from_references(self, doc_root, references: list[SignatureReference]):
+    def _get_c14n_inputs_from_references(
+        self, doc_root: _Element, references: list[SignatureReference]
+    ) -> tuple[list[_Element], list[SignatureReference]]:
         c14n_inputs, new_references = [], []
         for reference in references:
             uri = reference.URI if reference.URI.startswith("#") else "#" + reference.URI
@@ -416,7 +424,11 @@ class XMLSigner(XMLSignatureProcessor):
             new_references.append(replace(reference, URI=uri))
         return c14n_inputs, new_references
 
-    def _unpack(self, data, references: list[SignatureReference]):
+    def _unpack(
+        self,
+        data: str | bytes | _Element | _ElementTree | stdlibElementTree.Element,
+        references: list[SignatureReference] | None,
+    ) -> tuple[_Element, _Element, list[_Element], list[SignatureReference]]:
         sig_root = Element(self._ds_tag("Signature"), nsmap=self.namespaces)
         if self.construction_method == SignatureConstructionMethod.enveloped:
             if isinstance(data, (str, bytes)):
@@ -452,7 +464,7 @@ class XMLSigner(XMLSignatureProcessor):
         elif self.construction_method == SignatureConstructionMethod.detached:
             doc_root = self.get_root(data)
             if references is None:
-                uri = "#{}".format(data.get("Id", data.get("ID", "object")))
+                uri = "#{}".format(data.get("Id", data.get("ID", "object")))  # type: ignore[union-attr]
                 references = [SignatureReference(URI=uri)]
             try:
                 c14n_inputs, references = self._get_c14n_inputs_from_references(doc_root, references)
@@ -462,7 +474,7 @@ class XMLSigner(XMLSignatureProcessor):
             doc_root = sig_root
             c14n_inputs = [Element(self._ds_tag("Object"), nsmap=self.namespaces, Id="object")]
             if isinstance(data, (str, bytes)):
-                c14n_inputs[0].text = data
+                c14n_inputs[0].text = data  # type: ignore[assignment]  # lxml also accepts bytes.
             else:
                 c14n_inputs[0].append(self.get_root(data))
             references = [SignatureReference(URI="#object")]
@@ -470,7 +482,7 @@ class XMLSigner(XMLSignatureProcessor):
 
     def _build_transforms_for_reference(
         self, *, transforms_node: _Element, reference: SignatureReference, exclude_c14n_transform_element: bool = True
-    ):
+    ) -> None:
         assert reference.c14n_method is not None
         if self.construction_method == SignatureConstructionMethod.enveloped:
             SubElement(
@@ -491,8 +503,13 @@ class XMLSigner(XMLSignatureProcessor):
                 )
 
     def _build_sig(
-        self, sig_root, references, c14n_inputs, inclusive_ns_prefixes, exclude_c14n_transform_element=False
-    ):
+        self,
+        sig_root: _Element,
+        references: list[SignatureReference],
+        c14n_inputs: list[_Element],
+        inclusive_ns_prefixes: list[str] | None,
+        exclude_c14n_transform_element: bool = False,
+    ) -> tuple[_Element, _Element]:
         signed_info = SubElement(sig_root, self._ds_tag("SignedInfo"), nsmap=self.namespaces)
         sig_c14n_method = SubElement(signed_info, self._ds_tag("CanonicalizationMethod"), Algorithm=self.c14n_alg.value)
         if inclusive_ns_prefixes:
@@ -525,14 +542,16 @@ class XMLSigner(XMLSignatureProcessor):
                 payload = deepcopy(payload)
                 strip_tags(payload, Comment)
             payload_c14n = self._c14n(
-                payload, algorithm=reference.c14n_method, inclusive_ns_prefixes=reference.inclusive_ns_prefixes
+                payload,
+                algorithm=cast(CanonicalizationMethod, reference.c14n_method),
+                inclusive_ns_prefixes=reference.inclusive_ns_prefixes,
             )
             digest = self._get_digest(payload_c14n, algorithm=self.digest_alg)
             digest_value.text = b64encode(digest).decode()
         signature_value = SubElement(sig_root, self._ds_tag("SignatureValue"))
         return signed_info, signature_value
 
-    def _build_signature_properties(self, signature_properties):
+    def _build_signature_properties(self, signature_properties: list[_Element]) -> _Element:
         # FIXME: make this use the annotator API
         obj = Element(self._ds_tag("Object"), attrib={"Id": "prop"}, nsmap=self.namespaces)
         signature_properties_el = Element(self._ds_tag("SignatureProperties"))
@@ -540,8 +559,8 @@ class XMLSigner(XMLSignatureProcessor):
             signature_property = Element(
                 self._ds_tag("SignatureProperty"),
                 attrib={
-                    "Id": el.attrib.pop("Id", f"sigprop{i}"),
-                    "Target": el.attrib.pop("Target", f"#sigproptarget{i}"),
+                    "Id": cast(str, el.attrib.pop("Id", f"sigprop{i}")),
+                    "Target": cast(str, el.attrib.pop("Target", f"#sigproptarget{i}")),
                 },
             )
             signature_property.append(el)
@@ -549,7 +568,11 @@ class XMLSigner(XMLSignatureProcessor):
         obj.append(signature_properties_el)
         return obj
 
-    def _serialize_key_value(self, key, key_info_node):
+    def _serialize_key_value(
+        self,
+        key: rsa.RSAPrivateKey | dsa.DSAPrivateKey | ec.EllipticCurvePrivateKey | _MLDSAPrivateKey | ExternalSigningKey,
+        key_info_node: _Element,
+    ) -> None:
         """
         Add the public components of the key to the signature (see https://www.w3.org/TR/xmldsig-core2/#sec-KeyValue).
         """
@@ -562,12 +585,12 @@ class XMLSigner(XMLSignatureProcessor):
         if self.sign_alg.name.startswith("RSA_") or self.sign_alg.name.startswith("SHA"):
             rsa_key_value = SubElement(key_value, self._ds_tag("RSAKeyValue"))
             modulus = SubElement(rsa_key_value, self._ds_tag("Modulus"))
-            modulus.text = b64encode(long_to_bytes(public_key.public_numbers().n)).decode()
+            modulus.text = b64encode(long_to_bytes(cast(rsa.RSAPublicKey, public_key).public_numbers().n)).decode()
             exponent = SubElement(rsa_key_value, self._ds_tag("Exponent"))
-            exponent.text = b64encode(long_to_bytes(public_key.public_numbers().e)).decode()
+            exponent.text = b64encode(long_to_bytes(cast(rsa.RSAPublicKey, public_key).public_numbers().e)).decode()
         elif self.sign_alg.name.startswith("DSA_"):
             dsa_key_value = SubElement(key_value, self._ds_tag("DSAKeyValue"))
-            public_numbers = public_key.public_numbers()
+            public_numbers = cast(dsa.DSAPublicKey, public_key).public_numbers()
             parameters = public_numbers.parameter_numbers
             for field, value in (
                 ("p", parameters.p),
@@ -580,7 +603,9 @@ class XMLSigner(XMLSignatureProcessor):
         elif self.sign_alg.name.startswith("ECDSA_"):
             ec_key_value = SubElement(key_value, dsig11_tag("ECKeyValue"), nsmap={"dsig11": namespaces.dsig11})
             named_curve = SubElement(  # noqa:F841
-                ec_key_value, dsig11_tag("NamedCurve"), URI=self.known_ecdsa_curve_oids[public_key.curve.name]
+                ec_key_value,
+                dsig11_tag("NamedCurve"),
+                URI=self.known_ecdsa_curve_oids[cast(ec.EllipticCurvePublicKey, public_key).curve.name],
             )
             public_key_node = SubElement(ec_key_value, dsig11_tag("PublicKey"))
             public_key_node.text = b64encode(
