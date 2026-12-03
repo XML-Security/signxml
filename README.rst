@@ -181,11 +181,6 @@ Formal IANA registration is pending. See the `W3C namespace allocation <https://
 `XML Security Library's signed example <https://github.com/lsh123/xmlsec/blob/74e9c1d14209576111370c28d34d640f6a6e89c8/tests/aleksey-xmldsig-01/enveloped-sha512-mldsa44.xml>`_, and
 `IANA XML Security URIs registry <https://www.iana.org/assignments/xml-security-uris/>`_.
 
-Pure ML-DSA signs the canonicalized ``SignedInfo`` bytes. The ``digest_algorithm`` setting selects the hash for
-the referenced document. An optional ``signature_context`` of up to 255 bytes binds the signature to an application
-or protocol. Omitting it when signing uses the empty context. Set it on ``SignatureConfiguration`` to require the
-context your application expects.
-
 Signing with external private keys
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
