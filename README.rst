@@ -145,9 +145,9 @@ Assuming ``metadata.xml`` contains SAML metadata for the assertion source:
 Post-Quantum Cryptography Support
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-`Recent security guidance`_ recommends transitioning digital signature infrastructure to post-quantum cryptography
-algorithms. In SignXML, you can follow this guidance by requiring the use of the ML-DSA algorithm
-(https://en.wikipedia.org/wiki/ML-DSA), for example:
+`Recent security guidance <https://csrc.nist.gov/pubs/ir/8547/final>`_ recommends transitioning digital signature
+infrastructure to post-quantum cryptography algorithms. In SignXML, you can follow this guidance by requiring the use of
+the ML-DSA algorithm (https://en.wikipedia.org/wiki/ML-DSA), for example:
 
 .. code-block:: python
 
@@ -167,8 +167,6 @@ algorithms. In SignXML, you can follow this guidance by requiring the use of the
     )
     invoice = XMLVerifier().verify(signed_invoice, x509_cert=cert, expect_config=config).signed_xml
     assert invoice.tag == "Invoice"
-
-.. _Recent security guidance: https://csrc.nist.gov/pubs/ir/8547/final
 
 SignXML supports all three parameter sets of the Module-Lattice-Based Digital Signature Algorithm standardized in
 `FIPS 204 <https://csrc.nist.gov/pubs/fips/204/final>`_. Their XML signature method URIs are defined in
