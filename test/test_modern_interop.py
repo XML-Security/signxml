@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from lxml import etree
 
@@ -17,6 +18,7 @@ from signxml import (
     InvalidInput,
     InvalidSignature,
     SignatureConfiguration,
+    SignatureMethod,
     XMLVerifier,
     namespaces,
 )
@@ -41,6 +43,29 @@ def _resolve_uri(uri, folder):
 
 
 class TestModernInterop(unittest.TestCase):
+    def test_xmlsec_ml_dsa(self):
+        try:
+            from cryptography.hazmat.primitives.asymmetric import mldsa
+
+            mldsa.MLDSA44PrivateKey.generate()
+        except (ImportError, UnsupportedAlgorithm):
+            self.skipTest("ML-DSA is unavailable in this cryptography build")
+
+        for method, context in (
+            (SignatureMethod.ML_DSA_44, b""),
+            (SignatureMethod.ML_DSA_65, b"A context string\n"),
+            (SignatureMethod.ML_DSA_87, b""),
+        ):
+            with self.subTest(method=method):
+                name = method.value.split("#")[-1]
+                document = (_fixtures / "ml-dsa" / f"{name}.xml").read_bytes()
+                config = SignatureConfiguration(
+                    require_x509=False, signature_methods=frozenset({method}), signature_context=context
+                )
+                result = XMLVerifier().verify(document, expect_config=config)
+                self.assertEqual(result.signed_xml.tag, "{urn:envelope}Envelope")
+                self.assertEqual(result.signed_xml.findtext("{urn:envelope}Data").strip(), "Hello, World!")
+
     def test_vectors(self):
         paths = sorted(_fixtures.glob("*.modern/signature*.xml"))
         self.assertEqual(len(paths), 74)

@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.hmac import HMAC
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key
 from lxml import etree
 
+from ._mldsa import _MLDSAPublicKey, _public_key_types, _validate_signature_context
 from .algorithms import (
     CanonicalizationMethod,
     DigestAlgorithm,
@@ -23,7 +24,7 @@ from .algorithms import (
     digest_algorithm_implementations,
 )
 from .exceptions import InvalidCertificate, InvalidDigest, InvalidInput, InvalidSignature, SignXMLException
-from .processor import XMLSignatureProcessor
+from .processor import XMLSignatureProcessor, get_schema
 from .util import (
     X509CertChainVerifier,
     _remove_sig,
@@ -106,6 +107,13 @@ class SignatureConfiguration:
     fixed, and not added to the Transforms. This setting can be used to validate signatures in those use-cases.
     """
 
+    signature_context: bytes | None = None
+    """
+    Expected ML-DSA context, up to 255 bytes. Supply the application-defined context to require it during
+    verification. An empty byte string requires an empty context. The default uses the signed SignatureContext
+    value, or the empty context if the element is absent.
+    """
+
 
 _DEFAULT_SIGNATURE_CONFIG = SignatureConfiguration()
 
@@ -150,10 +158,11 @@ class XMLVerifier(XMLSignatureProcessor):
         signed_info_c14n: bytes,
         raw_signature: bytes,
         signature_alg: SignatureMethod,
+        signature_context: bytes = b"",
         key_value: etree._Element | None = None,
         der_encoded_key_value: etree._Element | None = None,
         signing_certificate: x509.Certificate | None = None,
-    ) -> tuple[bytes, bytes | dsa.DSAPublicKey | rsa.RSAPublicKey | ec.EllipticCurvePublicKey]:
+    ) -> tuple[bytes, bytes | dsa.DSAPublicKey | rsa.RSAPublicKey | ec.EllipticCurvePublicKey | _MLDSAPublicKey]:
         if der_encoded_key_value is not None:
             assert der_encoded_key_value.text is not None
             key = load_der_public_key(b64decode(der_encoded_key_value.text))
@@ -161,6 +170,16 @@ class XMLVerifier(XMLSignatureProcessor):
             key = signing_certificate.public_key()
         elif key_value is None:
             raise InvalidInput("Expected one of key_value, der_encoded_key_value, or signing_certificate to be set")
+
+        expected_key_type = _public_key_types.get(signature_alg)
+        if expected_key_type is not None:
+            if key_value is not None or not isinstance(key, expected_key_type):
+                raise InvalidInput(f"Signature method {signature_alg.name} requires a matching ML-DSA public key")
+            try:
+                key.verify(raw_signature, signed_info_c14n, signature_context)
+            except cryptography.exceptions.InvalidSignature as exc:
+                raise InvalidSignature("ML-DSA signature mismatch") from exc
+            return signed_info_c14n, key
 
         digest_alg_impl = digest_algorithm_implementations[signature_alg]()
         if signature_alg.name.startswith("ECDSA_"):
@@ -211,6 +230,28 @@ class XMLVerifier(XMLSignatureProcessor):
         else:
             raise InvalidInput(f"Unsupported signature algorithm {signature_alg}")
         return signed_info_c14n, key
+
+    def _get_signature_context(self, signature_method: etree._Element, algorithm: SignatureMethod) -> bytes:
+        elements = self._findall(signature_method, "dsig_more26:SignatureContext")
+        context = b""
+        if elements:
+            if len(elements) != 1 or not algorithm.name.startswith("ML_DSA_"):
+                raise InvalidInput("SignatureContext is allowed once, on an ML-DSA SignatureMethod")
+            element = elements[0]
+            # Validate the draft's base64Binary type even when the caller disables full schema validation.
+            try:
+                get_schema("xmldsig-more-2026.xsd").assertValid(element)
+                encoded = "".join(element.itertext()).encode("ascii")
+                context = b64decode(b"".join(encoded.split()), validate=True)
+            except (etree.DocumentInvalid, ValueError) as exc:
+                raise InvalidInput("Invalid SignatureContext") from exc
+        expected = self.config.signature_context
+        _validate_signature_context(algorithm, context)
+        if expected is not None:
+            _validate_signature_context(algorithm, expected)
+            if expected != context:
+                raise InvalidSignature("SignatureContext does not match the expected signature context")
+        return context
 
     def _encode_dss_signature(self, raw_signature: bytes, key_size_bits: int) -> bytes:
         want_raw_signature_len = bits_to_bytes_unit(key_size_bits) * 2
@@ -537,6 +578,7 @@ class XMLVerifier(XMLSignatureProcessor):
         signature_value = self._find(signature, "SignatureValue")
         signature_alg = SignatureMethod(signature_method.get("Algorithm"))
         self.check_signature_alg_expected(signature_alg)
+        signature_context = self._get_signature_context(signature_method, signature_alg)
         hmac_output_lengths = self._findall(signature_method, "HMACOutputLength")
         if hmac_output_lengths:
             # Validate the XML Schema integer syntax and cardinality even if general schema validation is disabled.
@@ -619,6 +661,7 @@ class XMLVerifier(XMLSignatureProcessor):
                     raw_signature=raw_signature,
                     signing_certificate=signing_cert,
                     signature_alg=signature_alg,
+                    signature_context=signature_context,
                 )
             except cryptography.exceptions.InvalidSignature as e:
                 raise InvalidSignature(f"Signature verification failed: {e}")
@@ -651,6 +694,7 @@ class XMLVerifier(XMLSignatureProcessor):
                 key_value=key_value,
                 der_encoded_key_value=der_encoded_key_value,
                 signature_alg=signature_alg,
+                signature_context=signature_context,
             )
 
         verified_signed_info = self._fromstring(verified_signed_info_c14n)
@@ -735,6 +779,9 @@ class XMLVerifier(XMLSignatureProcessor):
         raise SignXMLException("Invalid state")
 
     def _check_key_value_matches_cert_public_key(self, key_value, public_key, signature_alg: SignatureMethod):
+        if signature_alg in _public_key_types:
+            # ML-DSA public keys use dsig11:DEREncodedKeyValue.
+            return False
         if signature_alg.name.startswith("ECDSA_") and isinstance(public_key, ec.EllipticCurvePublicKey):
             ec_key_value = self._find(key_value, "dsig11:ECKeyValue")
             named_curve = self._find(ec_key_value, "dsig11:NamedCurve")
@@ -780,6 +827,9 @@ class XMLVerifier(XMLSignatureProcessor):
     def _check_der_key_value_matches_cert_public_key(self, der_encoded_key_value, public_key, signature_alg):
         # TODO: Add a test case for this functionality
         der_public_key = load_der_public_key(b64decode(der_encoded_key_value.text))
+
+        if signature_alg in _public_key_types:
+            return der_public_key == public_key
 
         if (
             signature_alg.name.startswith("ECDSA_")
