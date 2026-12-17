@@ -34,7 +34,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from lxml.etree import SubElement, _Element
 
 from .. import SignatureConfiguration, VerifyResult, XMLSignatureProcessor, XMLSigner, XMLVerifier
-from ..algorithms import DigestAlgorithm, digest_algorithm_implementations
+from ..algorithms import CanonicalizationMethod, DigestAlgorithm, digest_algorithm_implementations
 from ..exceptions import InvalidDigest, InvalidInput
 from ..util import SigningSettings, add_pem_header, ds_tag, ensure_str, namespaces, xades_tag
 
@@ -199,6 +199,13 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         reference.set("URI", f"#{node_to_reference.get('Id')}")
         for attr_name, attr_value in attrs.items():
             reference.set(attr_name, attr_value)
+        if self.c14n_alg in (
+            CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0,
+            CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0_WITH_COMMENTS,
+        ):
+            # Without Transforms, verifiers canonicalize this reference with inclusive Canonical XML
+            transforms = SubElement(reference, ds_tag("Transforms"), nsmap=self.namespaces)
+            SubElement(transforms, ds_tag("Transform"), nsmap=self.namespaces, Algorithm=self.c14n_alg.value)
         SubElement(reference, ds_tag("DigestMethod"), nsmap=self.namespaces, Algorithm=self.digest_alg.value)
         digest_value_node = SubElement(reference, ds_tag("DigestValue"), nsmap=self.namespaces)
         node_to_reference_c14n = self._c14n(node_to_reference, algorithm=self.c14n_alg)
