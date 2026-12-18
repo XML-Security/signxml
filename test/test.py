@@ -2025,6 +2025,16 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         self.assertIsInstance(verify_results[1], XAdESVerifyResult)
         self.assertTrue(hasattr(verify_results[1], "signed_properties"))
 
+    def test_data_object_format_for_each_payload(self):
+        cert, key = self.load_example_keys()
+        doc = etree.fromstring(b'<Doc><A Id="a"/><B Id="b"/></Doc>')
+        signed = XAdESSigner().sign(doc, key=key, cert=cert, reference_uri=["#a", "#b"])
+        references = signed.findall(".//ds:SignedInfo/ds:Reference", namespaces)
+        formats = signed.findall(".//xades:DataObjectFormat", namespaces)
+        self.assertEqual(len(formats), 2)
+        for index, data_format in enumerate(formats):
+            self.assertEqual(data_format.get("ObjectReference"), "#" + references[index].attrib["Id"])
+
     def test_xades_roundtrip_with_c14n_algorithms(self):
         cert, key = self.load_example_keys()
         for c14n_algorithm in (
