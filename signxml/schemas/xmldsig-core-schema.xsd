@@ -31,7 +31,10 @@
         targetNamespace="http://www.w3.org/2000/09/xmldsig#"
         version="0.1" elementFormDefault="qualified"> 
 
+<!-- Begin SignXML ML-DSA import (https://github.com/XML-Security/signxml/pull/309)
+     Schema from https://www.ietf.org/archive/id/draft-eastlake-rfc9231bis-xmlsec-uris-11.html#appendix-E -->
 <import namespace="http://www.w3.org/2026/08/xmldsig-more#" schemaLocation="xmldsig-more-2026.xsd"/>
+<!-- End SignXML ML-DSA import -->
 
 <!-- Basic Types Defined for Signatures -->
 
