@@ -2025,6 +2025,20 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         self.assertIsInstance(verify_results[1], XAdESVerifyResult)
         self.assertTrue(hasattr(verify_results[1], "signed_properties"))
 
+    def test_claimed_roles_match_signing_certificate_version(self):
+        cert, key = self.load_example_keys()
+        for cert_tag, role_tag in (("SigningCertificateV2", "SignerRoleV2"), ("SigningCertificate", "SignerRole")):
+            with self.subTest(cert_tag=cert_tag):
+                signer = XAdESSigner(claimed_roles=["author", "approver"])
+                signer.use_deprecated_legacy_signing_certificate = cert_tag == "SigningCertificate"
+                signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
+                results = XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_sha1_ok_example_cert)
+                props = results[1].signed_properties
+                self.assertIsNotNone(props.find(f"xades:{cert_tag}", namespaces))
+                self.assertEqual(len(props.findall("*/xades:ClaimedRoles", namespaces)), 1)
+                roles = props.findall(f"xades:{role_tag}/xades:ClaimedRoles/xades:ClaimedRole", namespaces)
+                self.assertEqual([role.text for role in roles], ["author", "approver"])
+
     def test_data_object_format_for_each_payload(self):
         cert, key = self.load_example_keys()
         doc = etree.fromstring(b'<Doc><A Id="a"/><B Id="b"/></Doc>')

@@ -110,6 +110,8 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     :param claimed_roles:
         If you need your XAdES signature to carry the **SignerRole/ClaimedRoles** element, use this parameter to pass a
         list of strings to use as text for the **ClaimedRole** tags.
+        The signer pairs **SignerRoleV2** with **SigningCertificateV2** by default. Enabling
+        ``use_deprecated_legacy_signing_certificate`` pairs **SignerRole** with **SigningCertificate**.
     :param data_object_format:
         If you need your XAdES signature to carry the **DataObjectFormat** element, use this parameter to pass a
         :class:`XAdESDataObjectFormat` object carrying the Description and MimeType strings for the element.
@@ -294,7 +296,8 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         # SignerRole or SignerRoleV2
         if not self.claimed_roles:
             return
-        signer_role = SubElement(signed_signature_properties, xades_tag("SignerRole"), nsmap=self.namespaces)
+        role_tag = "SignerRole" if self.use_deprecated_legacy_signing_certificate else "SignerRoleV2"
+        signer_role = SubElement(signed_signature_properties, xades_tag(role_tag), nsmap=self.namespaces)
         claimed_roles = SubElement(signer_role, xades_tag("ClaimedRoles"), nsmap=self.namespaces)
         for claimed_role in self.claimed_roles:
             claimed_role_node = SubElement(claimed_roles, xades_tag("ClaimedRole"), nsmap=self.namespaces)
