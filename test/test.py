@@ -47,7 +47,7 @@ from signxml import (
     namespaces,
     processor,
 )
-from signxml.util import ds_tag
+from signxml.util import SigningSettings, ds_tag
 from signxml.xades import (
     XAdESDataObjectFormat,
     XAdESSignatureConfiguration,
@@ -2115,6 +2115,23 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
             serial = entry.findtext("xades:IssuerSerial/ds:X509SerialNumber", namespaces=namespaces)
             self.assertEqual(serial, str(x509.load_pem_x509_certificate(pem).serial_number))
         XAdESVerifier().verify(etree.tostring(signed), x509_cert=cert, expect_config=xades_sha1_ok_example_cert)
+
+    def test_legacy_issuer_names(self):
+        signer = XAdESSigner()
+        signer.use_deprecated_legacy_signing_certificate = True
+        for filename, expected in (
+            ("dk_tl-sn21.xml", "C=DK,O=TRUST2408,CN=TRUST2408 OCES CA II"),
+            ("document.signed.c.xml", "C=US,O=U.S. Government,OU=Dod,OU=Testing,CN=CA2-CP.02.01"),
+        ):
+            with self.subTest(filename=filename):
+                doc = etree.parse(str(Path(__file__).parent / "xades" / filename))
+                cert = doc.findtext(".//ds:X509Certificate", namespaces=namespaces)
+                settings = SigningSettings(
+                    key=None, key_name=None, key_info=None, always_add_key_value=False, cert_chain=[cert]
+                )
+                props = etree.Element("Properties")
+                signer.add_signing_certificate(props, sig_root=None, signing_settings=settings)
+                self.assertEqual(props.findtext(".//ds:X509IssuerName", namespaces=namespaces), expected)
 
     def test_expected_signature_policy_requires_explicit_policy(self):
         for policy, fixture in (("absent", "xades-extended-t.xml"), ("implied", "xades-extended-epes.xml")):
