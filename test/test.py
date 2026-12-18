@@ -1464,6 +1464,81 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
             etree.fromstring(fulldoc), x509_cert=cert, expect_references=2, expect_config=example_cert_config
         )
 
+    def test_invalid_external_reference_detached_method(self):
+        """
+        The data and reference_uri parameters cannot both be None
+        """
+        cert, key = self.load_example_keys()
+        with self.assertRaises(InvalidInput):
+            XMLSigner(method=methods.detached).sign(None, cert=cert, key=key, reference_uri=None)
+
+    def test_signature_properties_with_external_reference_detached_method(self):
+        cert, key = self.load_example_keys()
+        external_file = str(os.path.join(os.path.dirname(__file__), "rfc3161.txt"))
+        with open(external_file, "rb") as fh:
+            rfc = fh.read()
+            external = SignatureReference(URI="test/rfc3161.txt", external_bytes=rfc)
+            signature = XMLSigner(method=methods.detached).sign(None, cert=cert, key=key, reference_uri=[external])
+            fulldoc = etree.tostring(signature)
+            XMLVerifier().verify(
+                etree.fromstring(fulldoc),
+                uri_resolver=lambda uri: rfc,
+                x509_cert=cert,
+                expect_references=1,
+                expect_config=example_cert_config,
+            )
+
+    def test_signature_properties_with_hybrid_references_detached_method(self):
+        doc = etree.Element("Test", attrib={"Id": "mytest"})
+        sigprop = etree.Element("{http://somenamespace}MyCustomProperty")
+        sigprop.text = "Some Text"
+        cert, key = self.load_example_keys()
+        external_file = str(os.path.join(os.path.dirname(__file__), "rfc3161.txt"))
+        with open(external_file, "rb") as fh:
+            rfc = fh.read()
+            external = SignatureReference(URI="test/rfc3161.txt", external_bytes=rfc)
+            signature = XMLSigner(method=methods.detached).sign(
+                doc, cert=cert, key=key, signature_properties=sigprop, reference_uri=["#mytest", external]
+            )
+            fulldoc = b"<root>" + etree.tostring(signature) + etree.tostring(doc) + b"</root>"
+            XMLVerifier().verify(
+                etree.fromstring(fulldoc),
+                uri_resolver=lambda uri: rfc,
+                x509_cert=cert,
+                expect_references=3,
+                expect_config=example_cert_config,
+            )
+
+    def test_error_no_doc_with_uri_detached_method(self):
+        """
+        A detached signature that does not have associated data cannot use URI fragments
+        """
+        cert, key = self.load_example_keys()
+        external_file = str(os.path.join(os.path.dirname(__file__), "rfc3161.txt"))
+        with open(external_file, "rb") as fh:
+            rfc = fh.read()
+            external = SignatureReference(URI="test/rfc3161.txt", external_bytes=rfc)
+            with self.assertRaises(InvalidInput):
+                XMLSigner(method=methods.detached).sign(None, cert=cert, key=key, reference_uri=["#mytest", external])
+
+    def test_signature_properties_with_external_references_detached_method(self):
+        cert, key = self.load_example_keys()
+        external_file = str(os.path.join(os.path.dirname(__file__), "rfc3161.txt"))
+        with open(external_file, "rb") as fh:
+            rfc = fh.read()
+            external = SignatureReference(URI="test/rfc3161.txt", external_bytes=rfc)
+            signature = XMLSigner(method=methods.detached).sign(
+                None, cert=cert, key=key, reference_uri=[external, external, external, external]
+            )
+            fulldoc = etree.tostring(signature)
+            XMLVerifier().verify(
+                etree.fromstring(fulldoc),
+                uri_resolver=lambda uri: rfc,
+                x509_cert=cert,
+                expect_references=4,
+                expect_config=example_cert_config,
+            )
+
     def test_signature_properties_with_detached_method_re_enveloping(self):
         doc = etree.Element("{http://somenamespace}Test", attrib={"Id": "mytest"})
         sigprop = etree.Element("{http://somenamespace}MyCustomProperty")

@@ -51,6 +51,12 @@ class SignatureReference:
     The reference URI, for example ``#elementId`` to refer to an element whose Id attribute is set to ``elementId``.
     """
 
+    external_bytes: bytes | None = None
+    """
+    The external bytes to sign. Used for detached, non-xml signatures. The URI field should indicate the file name for
+    the bytestring.
+    """
+
     c14n_method: CanonicalizationMethod | None = None
     """
     Use this parameter to set a canonicalization method for the reference value that is distinct from that for the
@@ -409,8 +415,16 @@ class XMLSigner(XMLSignatureProcessor):
             sig_root.append(signing_settings.key_info)
 
     def _get_c14n_inputs_from_references(self, doc_root, references: list[SignatureReference]):
-        c14n_inputs, new_references = [], []
+        c14n_inputs: list[_Element | bytes | None] = []
+        new_references: list[SignatureReference] = []
         for reference in references:
+            if reference.external_bytes is not None:
+                c14n_inputs.append(None)
+                new_references.append(reference)
+                continue
+            elif doc_root is None:
+                raise InvalidInput("Cannot have URI fragments without a document")
+
             uri = reference.URI if reference.URI.startswith("#") else "#" + reference.URI
             c14n_inputs.append(self.get_root(self._resolve_reference(doc_root, {"URI": uri})))
             new_references.append(replace(reference, URI=uri))
@@ -450,14 +464,19 @@ class XMLSigner(XMLSignatureProcessor):
                     uri = f"#{payload_id}" if payload_id is not None else ""
                     references.append(SignatureReference(URI=uri))
         elif self.construction_method == SignatureConstructionMethod.detached:
-            doc_root = self.get_root(data)
-            if references is None:
+            doc_root = self.get_root(data) if data is not None else None
+            if references is None and doc_root is not None:
                 uri = "#{}".format(data.get("Id", data.get("ID", "object")))
                 references = [SignatureReference(URI=uri)]
+            elif references is None and doc_root is None:
+                raise InvalidInput("Cannot have empty data and no references")
             try:
                 c14n_inputs, references = self._get_c14n_inputs_from_references(doc_root, references)
-            except InvalidInput:  # Dummy reference URI
-                c14n_inputs = [self.get_root(data)]
+            except InvalidInput:
+                if data is not None:
+                    c14n_inputs = [self.get_root(data)]
+                else:
+                    raise
         elif self.construction_method == SignatureConstructionMethod.enveloping:
             doc_root = sig_root
             c14n_inputs = [Element(self._ds_tag("Object"), nsmap=self.namespaces, Id="object")]
@@ -494,7 +513,10 @@ class XMLSigner(XMLSignatureProcessor):
         self, sig_root, references, c14n_inputs, inclusive_ns_prefixes, exclude_c14n_transform_element=False
     ):
         signed_info = SubElement(sig_root, self._ds_tag("SignedInfo"), nsmap=self.namespaces)
-        sig_c14n_method = SubElement(signed_info, self._ds_tag("CanonicalizationMethod"), Algorithm=self.c14n_alg.value)
+        if c14n_inputs:
+            sig_c14n_method = SubElement(
+                signed_info, self._ds_tag("CanonicalizationMethod"), Algorithm=self.c14n_alg.value
+            )
         if inclusive_ns_prefixes:
             SubElement(sig_c14n_method, ec_tag("InclusiveNamespaces"), PrefixList=" ".join(inclusive_ns_prefixes))
 
@@ -507,27 +529,33 @@ class XMLSigner(XMLSignatureProcessor):
             )
             context.text = b64encode(self.signature_context).decode()
         for i, reference in enumerate(references):
-            if reference.c14n_method is None:
+            if reference.c14n_method is None and reference.external_bytes is None:
                 reference = replace(reference, c14n_method=self.c14n_alg)
-            if reference.inclusive_ns_prefixes is None:
+            if reference.inclusive_ns_prefixes is None and reference.external_bytes is None:
                 reference = replace(reference, inclusive_ns_prefixes=inclusive_ns_prefixes)
             reference_node = SubElement(signed_info, self._ds_tag("Reference"), URI=reference.URI)
-            transforms = SubElement(reference_node, self._ds_tag("Transforms"))
-            self._build_transforms_for_reference(
-                transforms_node=transforms,
-                reference=reference,
-                exclude_c14n_transform_element=exclude_c14n_transform_element,
-            )
+            if reference.external_bytes is None:
+                transforms = SubElement(reference_node, self._ds_tag("Transforms"))
+                self._build_transforms_for_reference(
+                    transforms_node=transforms,
+                    reference=reference,
+                    exclude_c14n_transform_element=exclude_c14n_transform_element,
+                )
             SubElement(reference_node, self._ds_tag("DigestMethod"), Algorithm=self.digest_alg.value)
             digest_value = SubElement(reference_node, self._ds_tag("DigestValue"))
-            payload = c14n_inputs[i]
-            if (reference.URI == "" or reference.URI.startswith("#")) and list(payload.iter(Comment)):
-                payload = deepcopy(payload)
-                strip_tags(payload, Comment)
-            payload_c14n = self._c14n(
-                payload, algorithm=reference.c14n_method, inclusive_ns_prefixes=reference.inclusive_ns_prefixes
-            )
-            digest = self._get_digest(payload_c14n, algorithm=self.digest_alg)
+            if reference.external_bytes is None:
+                payload = c14n_inputs[i]
+                if (reference.URI == "" or reference.URI.startswith("#")) and list(payload.iter(Comment)):
+                    payload = deepcopy(payload)
+                    strip_tags(payload, Comment)
+                payload_to_digest = self._c14n(
+                    payload, algorithm=reference.c14n_method, inclusive_ns_prefixes=reference.inclusive_ns_prefixes
+                )
+            else:
+                payload = reference.external_bytes
+                payload_to_digest = deepcopy(payload)
+
+            digest = self._get_digest(payload_to_digest, algorithm=self.digest_alg)
             digest_value.text = b64encode(digest).decode()
         signature_value = SubElement(sig_root, self._ds_tag("SignatureValue"))
         return signed_info, signature_value
