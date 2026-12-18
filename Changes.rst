@@ -1,3 +1,9 @@
+Changes for v5.4.1 (2026-12-17)
+===============================
+
+-  Name exclusive c14n in XAdES SignedProperties and KeyInfo references
+   (#313)
+
 Changes for v5.4.0 (2026-12-02)
 ===============================
 
