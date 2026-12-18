@@ -21,11 +21,25 @@ logger = logging.getLogger(__name__)
 
 @lru_cache
 def get_schema(schema_file: str) -> etree.XMLSchema:
+    """Load a bundled schema and its local dependencies for offline validation."""
     pkg_name = "signxml.xades.schemas" if schema_file.startswith("XAdES") else "signxml.schemas"
+    resource = importlib.resources.files(pkg_name).joinpath(schema_file)
+    with importlib.resources.as_file(resource) as path:
+        schema = etree.parse(str(path))
+        namespace = schema.getroot().get("targetNamespace", "")
+        if namespace not in (namespaces.ds, namespaces.xades, namespaces.xades141):
+            return etree.XMLSchema(schema)
 
-    pkg_resources = importlib.resources.files(pkg_name)
-    with pkg_resources.joinpath(schema_file).open("r") as schema_fh:
-        return etree.XMLSchema(etree.parse(schema_fh))
+        # lxml accepts a single entry point. Group the published schemas with imports only,
+        # so the strict CanonicalizationMethod wildcard can resolve ec:InclusiveNamespaces.
+        # https://www.w3.org/2009/08/exc-c14n.xsd (Exclusive Canonicalization erratum E02)
+        exclusive = importlib.resources.files("signxml.schemas").joinpath("exc-c14n.xsd")
+        with importlib.resources.as_file(exclusive) as exclusive_path:
+            xs = "{http://www.w3.org/2001/XMLSchema}"
+            imports = etree.Element(xs + "schema")
+            for ns, source in ((namespace, path), (namespaces.ec, exclusive_path)):
+                etree.SubElement(imports, xs + "import", namespace=ns, schemaLocation=source.resolve().as_uri())
+            return etree.XMLSchema(imports)
 
 
 class XMLProcessor:
