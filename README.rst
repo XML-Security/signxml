@@ -323,6 +323,19 @@ SignXML supports signing and verifying documents using `XAdES <https://en.wikipe
         if isinstance(verify_result, XAdESVerifyResult):
             verify_result.signed_properties  # use this to access parsed XAdES properties
 
+Replace the example ``DigestValue`` with the base64-encoded SHA-256 digest of the agreed signature policy document.
+
+SignXML signs the payload, ``SignedProperties`` and ``KeyInfo`` by default. Many other signers reference only
+the payload and ``SignedProperties``. When your application expects that form, import ``XAdESSignatureConfiguration``
+from ``signxml.xades`` and replace ``expect_references=3`` in the example with
+``expect_config=XAdESSignatureConfiguration(expect_references=2)``. Use the returned ``signed_xml`` or
+``signed_data`` to check each signed payload.
+
+The verifier requires a reference of type ``http://uri.etsi.org/01903#SignedProperties``. For embedded
+properties, ``QualifyingProperties/@Target`` must refer to the enclosing signature's ``Id``. The verifier
+checks the signing certificate digest and any expected signature policy. It does not validate timestamp
+tokens or establish long-term archival validity.
+
 Authors
 -------
 * `Andrey Kislyuk <https://github.com/kislyuk>`_ and SignXML contributors.

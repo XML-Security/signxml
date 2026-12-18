@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from base64 import b64encode
-from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Optional, cast
 
@@ -233,8 +232,7 @@ class XMLSigner(XMLSignatureProcessor):
         "ds" is the ``http://www.w3.org/2000/09/xmldsig#`` namespace). This element will
         be replaced by the generated signature, and excised when generating the digest.
         """
-        if id_attribute is not None:
-            self.id_attributes = (id_attribute,)
+        self._id_attribute = id_attribute
 
         cert_chain = self._get_cert_chain(cert)
         if isinstance(key, ExternalSigningKey):
@@ -476,16 +474,9 @@ class XMLSigner(XMLSignatureProcessor):
             SubElement(
                 transforms_node, self._ds_tag("Transform"), Algorithm=SignatureConstructionMethod.enveloped.value
             )
-            if not exclude_c14n_transform_element:
-                SubElement(transforms_node, self._ds_tag("Transform"), Algorithm=reference.c14n_method.value)
-        else:
-            if not exclude_c14n_transform_element:
-                c14n_xform = SubElement(
-                    transforms_node,
-                    self._ds_tag("Transform"),
-                    Algorithm=reference.c14n_method.value,
-                )
-            if reference.inclusive_ns_prefixes:
+        if not exclude_c14n_transform_element:
+            c14n_xform = SubElement(transforms_node, self._ds_tag("Transform"), Algorithm=reference.c14n_method.value)
+            if reference.inclusive_ns_prefixes and reference.c14n_method.value.startswith(namespaces.ec):
                 SubElement(
                     c14n_xform, ec_tag("InclusiveNamespaces"), PrefixList=" ".join(reference.inclusive_ns_prefixes)
                 )
@@ -518,19 +509,24 @@ class XMLSigner(XMLSignatureProcessor):
                 reference=reference,
                 exclude_c14n_transform_element=exclude_c14n_transform_element,
             )
-            SubElement(reference_node, self._ds_tag("DigestMethod"), Algorithm=self.digest_alg.value)
-            digest_value = SubElement(reference_node, self._ds_tag("DigestValue"))
-            payload = c14n_inputs[i]
-            if (reference.URI == "" or reference.URI.startswith("#")) and list(payload.iter(Comment)):
-                payload = deepcopy(payload)
-                strip_tags(payload, Comment)
-            payload_c14n = self._c14n(
-                payload, algorithm=reference.c14n_method, inclusive_ns_prefixes=reference.inclusive_ns_prefixes
+            if len(transforms) == 0:
+                reference_node.remove(transforms)
+            self._add_reference_digest(
+                reference_node, c14n_inputs[i], reference.c14n_method, reference.inclusive_ns_prefixes
             )
-            digest = self._get_digest(payload_c14n, algorithm=self.digest_alg)
-            digest_value.text = b64encode(digest).decode()
         signature_value = SubElement(sig_root, self._ds_tag("SignatureValue"))
         return signed_info, signature_value
+
+    def _add_reference_digest(self, reference, payload, c14n_method, inclusive_ns_prefixes=None):
+        uri = reference.get("URI")
+        if (uri == "" or uri.startswith("#")) and next(payload.iter(Comment), None) is not None:
+            # Same-document dereferencing omits comments. Preserve inherited namespaces on the copy.
+            payload = self._fromstring(self._tostring(payload, with_tail=False))
+            strip_tags(payload, Comment)
+        payload_c14n = self._c14n(payload, algorithm=c14n_method, inclusive_ns_prefixes=inclusive_ns_prefixes)
+        digest = self._get_digest(payload_c14n, algorithm=self.digest_alg)
+        SubElement(reference, self._ds_tag("DigestMethod"), Algorithm=self.digest_alg.value)
+        SubElement(reference, self._ds_tag("DigestValue")).text = b64encode(digest).decode()
 
     def _build_signature_properties(self, signature_properties):
         # FIXME: make this use the annotator API

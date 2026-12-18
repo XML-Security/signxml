@@ -104,6 +104,7 @@ class XMLSignatureProcessor(XMLProcessor):
     """
 
     id_attributes: tuple[str, ...] = ("Id", "ID", "id", "xml:id")
+    _id_attribute: str | None = None
 
     def _get_digest(self, data, algorithm: DigestAlgorithm):
         algorithm_implementation = digest_algorithm_implementations[algorithm]()
@@ -161,6 +162,9 @@ class XMLSignatureProcessor(XMLProcessor):
         logger.debug("Canonicalized string (exclusive=%s, with_comments=%s): %s", exclusive, with_comments, c14n)
         return c14n
 
+    def _get_reference_id_attributes(self, doc_root, reference):
+        return (self._id_attribute,) if self._id_attribute is not None else self.id_attributes
+
     def _resolve_reference(self, doc_root, reference, uri_resolver=None):
         uri = reference.get("URI")
         if uri is None:
@@ -171,7 +175,7 @@ class XMLSignatureProcessor(XMLProcessor):
             raise InvalidInput("XPointer references are not supported")
             # doc_root.xpath(uri.lstrip("#"))[0]
         elif uri.startswith("#"):
-            for id_attribute in self.id_attributes:
+            for id_attribute in self._get_reference_id_attributes(doc_root, reference):
                 xpath_query = f"//*[@*[local-name() = '{id_attribute}']=$uri]"
                 results = doc_root.xpath(xpath_query, uri=uri.lstrip("#"))
                 if len(results) > 1:

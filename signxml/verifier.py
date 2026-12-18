@@ -214,7 +214,7 @@ class XMLVerifier(XMLSignatureProcessor):
             # TODO: supply meaningful key_size_bits for signature length assertion
             dss_signature = self._encode_dss_signature(raw_signature, len(raw_signature) * 8 // 2)
             key.verify(dss_signature, data=signed_info_c14n, algorithm=digest_alg_impl)
-        elif signature_alg.name.startswith("RSA_") or signature_alg.name.startswith("SHA"):
+        elif signature_alg.name.startswith("RSA_") or signature_alg.name.endswith("_RSA_MGF1"):
             if key_value is not None:
                 rsa_key_value = self._find(key_value, "RSAKeyValue")
                 modulus = self._get_long(rsa_key_value, "Modulus")
@@ -556,9 +556,8 @@ class XMLVerifier(XMLSignatureProcessor):
             x509_cert = cast(Any, x509_cert).to_cryptography()
 
         self.x509_cert = x509_cert
-
-        if id_attribute is not None:
-            self.id_attributes = (id_attribute,)
+        self._resolved_cert_chain: list[x509.Certificate] = []
+        self._id_attribute = id_attribute
 
         root = self.get_root(data)
         self._reject_manifests(root)
@@ -621,6 +620,7 @@ class XMLVerifier(XMLSignatureProcessor):
                         cert_chain_source = "cert_resolver result"
                         if not all(isinstance(c, x509.Certificate) for c in cert_chain):
                             cert_chain = [x509.load_pem_x509_certificate(add_pem_header(cert)) for cert in cert_chain]
+                        self._resolved_cert_chain = cert_chain
                     else:
                         msg = "Expected to find an X509Certificate element in the signature"
                         msg += " (X509SubjectName, X509SKI are not supported)"
@@ -672,6 +672,8 @@ class XMLVerifier(XMLSignatureProcessor):
                 signing_cert=signing_cert,
                 signature_alg=signature_alg,
             )
+            # XAdES must check the digest of the certificate actually used, including one supplied by a resolver.
+            self.x509_cert = signing_cert
         elif signature_alg.name.startswith("HMAC_"):
             if self.hmac_key is None:
                 raise InvalidInput('Parameter "hmac_key" is required when verifying a HMAC signature')
@@ -812,7 +814,8 @@ class XMLVerifier(XMLSignatureProcessor):
 
             return p == pubk_p and q == pubk_q and g == pubk_g
 
-        elif signature_alg.name.startswith("RSA_") and isinstance(public_key, rsa.RSAPublicKey):
+        elif isinstance(public_key, rsa.RSAPublicKey):
+            # Both PKCS#1 v1.5 and RSA-PSS signatures use RSAKeyValue.
             rsa_key_value = self._find(key_value, "RSAKeyValue")
             n = self._get_long(rsa_key_value, "Modulus")
             e = self._get_long(rsa_key_value, "Exponent")
@@ -861,18 +864,8 @@ class XMLVerifier(XMLSignatureProcessor):
 
             return p == pubk_p and q == pubk_q and g == pubk_g
 
-        elif (
-            signature_alg.name.startswith("RSA_")
-            and isinstance(der_public_key, rsa.RSAPublicKey)
-            and isinstance(public_key, rsa.RSAPublicKey)
-        ):
-            n = der_public_key.public_numbers().n
-            e = der_public_key.public_numbers().e
-
-            pubk_n = public_key.public_numbers().n
-            pubk_e = public_key.public_numbers().e
-
-            return n == pubk_n and e == pubk_e
+        elif isinstance(public_key, rsa.RSAPublicKey):
+            return der_public_key == public_key
 
         raise NotImplementedError()
 

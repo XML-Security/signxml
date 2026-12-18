@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Exclusive XML Canonicalization 1.0, section 4 and https://www.w3.org/2002/07/xml-exc-c14n-errata (E02) -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           targetNamespace="http://www.w3.org/2001/10/xml-exc-c14n#"
+           elementFormDefault="qualified">
+  <xs:element name="InclusiveNamespaces">
+    <xs:complexType>
+      <xs:attribute name="PrefixList">
+        <xs:simpleType>
+          <xs:list itemType="xs:string"/>
+        </xs:simpleType>
+      </xs:attribute>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

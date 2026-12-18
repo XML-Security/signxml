@@ -1,0 +1,2 @@
+# Detached signatures cover the original bytes, including line endings.
+*.xml -text
