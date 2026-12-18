@@ -2020,6 +2020,25 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         self.assertIsInstance(verify_results[1], XAdESVerifyResult)
         self.assertTrue(hasattr(verify_results[1], "signed_properties"))
 
+    def test_xades_roundtrip_with_c14n_algorithms(self):
+        cert, key = self.load_example_keys()
+        for c14n_algorithm in (
+            CanonicalizationMethod.CANONICAL_XML_1_0,
+            CanonicalizationMethod.CANONICAL_XML_1_1,
+            CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0,
+        ):
+            with self.subTest(c14n_algorithm=c14n_algorithm):
+                # ds:Signature declares both ds and xades, so the inclusive and exclusive forms of SignedProperties differ
+                doc = etree.fromstring(b'<Doc xmlns="urn:example"><A>1</A></Doc>')
+                signed_doc = XAdESSigner(c14n_algorithm=c14n_algorithm).sign(doc, key=key, cert=cert)
+                XAdESVerifier().verify(signed_doc, x509_cert=cert, expect_config=xades_sha1_ok_example_cert)
+                # With exclusive c14n, the SignedProperties and KeyInfo references must name it in ds:Transforms
+                for ref in signed_doc.findall(".//ds:SignedInfo/ds:Reference", namespaces=namespaces)[1:]:
+                    transforms = ref.findall("ds:Transforms/ds:Transform", namespaces=namespaces)
+                    exclusive = c14n_algorithm == CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0
+                    expected = [c14n_algorithm.value] if exclusive else []
+                    self.assertEqual([t.get("Algorithm") for t in transforms], expected)
+
     def test_xades_roundtrip_with_cert_chain(self):
         cert, key = self.load_example_keys()
         with open(os.path.join(os.path.dirname(__file__), "example-ca.pem"), "rb") as fh:
