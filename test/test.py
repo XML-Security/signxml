@@ -2084,6 +2084,24 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         self.assertIsInstance(verify_results[1], XAdESVerifyResult)
         self.assertTrue(hasattr(verify_results[1], "signed_properties"))
 
+    def test_legacy_signing_certificate_chain(self):
+        cert, key = self.load_example_keys()
+        ca_cert = Path(__file__).with_name("example-ca.pem").read_bytes()
+        signer = XAdESSigner()
+        signer.use_deprecated_legacy_signing_certificate = True
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=[cert, ca_cert])
+
+        self.assertIsNone(signed.find(".//xades:SigningCertificateV2", namespaces))
+        (signing_certificate,) = signed.findall(".//xades:SigningCertificate", namespaces)
+        entries = signing_certificate.findall("xades:Cert", namespaces)
+        self.assertEqual(len(entries), 2)
+        for entry, pem in zip(entries, [cert, ca_cert]):
+            method = entry.find("xades:CertDigest/ds:DigestMethod", namespaces)
+            self.assertEqual(method.get("Algorithm"), DigestAlgorithm.SHA1.value)
+            serial = entry.findtext("xades:IssuerSerial/ds:X509SerialNumber", namespaces=namespaces)
+            self.assertEqual(serial, str(x509.load_pem_x509_certificate(pem).serial_number))
+        XAdESVerifier().verify(etree.tostring(signed), x509_cert=cert, expect_config=xades_sha1_ok_example_cert)
+
     def test_expected_signature_policy_requires_explicit_policy(self):
         for policy, fixture in (("absent", "xades-extended-t.xml"), ("implied", "xades-extended-epes.xml")):
             with self.subTest(policy=policy):
