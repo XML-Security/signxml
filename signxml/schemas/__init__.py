@@ -15,12 +15,11 @@ Sizes and SHA-256 digests cover the files as stored in Git, including line endin
 
     SHA-256 ``34f085ca8ade079a448cb550d40c4bab389d00afb9a2378a2819f2e4ef84059c``
 
-``xmldsig-more-2026.xsd`` (601 bytes)
-    SignXML reformatted the ``SignatureContext`` schema from Appendix E of the IETF draft
-    and changed the comments and attribute order.
+``xmldsig-more-2026.xsd`` (660 bytes)
+    ``SignatureContext`` schema from Appendix E of the IETF draft, copied verbatim.
     https://www.ietf.org/archive/id/draft-eastlake-rfc9231bis-xmlsec-uris-11.html#appendix-E
 
-    SHA-256 ``25c15997a29204307be61697a9efdc0e7413c796f178072b3a057d07ad64ea23``
+    SHA-256 ``62823f2ed1be3988fbd4ec7a04e45575aa2d8eb70206cbfdd7ce29c1f950d8aa``
 
 ``xmldsig1-schema.xsd`` (900 bytes)
     W3C XML Signature 1.1 schema driver. SignXML replaced both schema URLs with local filenames.
