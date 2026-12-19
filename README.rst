@@ -344,15 +344,16 @@ by its expected element name and namespace.
 XPath signature exclusions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 Some XAdES signers use XPath transforms to exclude all ``ds:Signature`` elements from a whole-document reference
-so that adding another signature does not invalidate earlier signatures. To opt in, pass
+so that adding another signature does not invalidate earlier signatures. SignXML does not support XPath, XSLT,
+or DOCTYPE transforms directly due to the security vulnerabilities that they introduce. However, SignXML does
+provide a fixed-function transform that exactly matches and supports a narrow set of expressions literally and
+removes the signature subtrees without evaluating XPath. This functionality is opt-in. If you require it to
+validate signatures, pass
 ``expect_config=XAdESSignatureConfiguration(allow_xpath_signature_exclusion=True)`` to ``XAdESVerifier.verify()``.
-
-SignXML matches four expressions literally and removes the signature subtrees without evaluating XPath.
+The following expressions are supported:
 
 * XPath 1.0 accepts only ``not(ancestor-or-self::ds:Signature)`` or ``not(ancestor-or-self::dsig:Signature)``.
 * Filter 2.0 accepts only ``/descendant::ds:Signature`` or ``//ds:Signature`` with ``Filter="subtract"``.
-
-The prefix must resolve to the XML Signature namespace. Enabling this option allows only same-document references.
 
 Authors
 -------
