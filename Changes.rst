@@ -1,3 +1,23 @@
+Changes for v5.5.0 (2026-12-18)
+===============================
+
+-  Check RSA-PSS key values against the signing certificate (#324)
+
+-  Match the XAdES signer role to the signing certificate version (#321)
+
+-  Allow a separate digest algorithm for legacy XAdES certificates
+   (#320)
+
+-  Preserve issuer attributes in legacy XAdES signatures (#319)
+
+-  Preserve inclusive namespace prefixes on enveloped references (#318)
+
+-  Emit one SigningCertificate in legacy XAdES mode (#317)
+
+-  Emit one XAdES DataObjectFormat per payload reference (#316)
+
+-  Test and documentation improvements
+
 Changes for v5.4.1 (2026-12-17)
 ===============================
 
