@@ -307,19 +307,19 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
 
     def add_data_object_format(self, signed_data_object_properties, sig_root, signing_settings: SigningSettings):
         signed_info = self._find(sig_root, "ds:SignedInfo")
-        reference = self._find(signed_info, "ds:Reference")
-        if "Id" not in reference.attrib:
-            reference.set("Id", f"SignXMLReference{self._get_token()}")
-        data_object_format = SubElement(
-            signed_data_object_properties,
-            xades_tag("DataObjectFormat"),
-            nsmap=self.namespaces,
-            ObjectReference=f"#{reference.get('Id')}",
-        )
-        description = SubElement(data_object_format, xades_tag("Description"), nsmap=self.namespaces)
-        description.text = self.data_object_format.Description
-        mime_type = SubElement(data_object_format, xades_tag("MimeType"), nsmap=self.namespaces)
-        mime_type.text = self.data_object_format.MimeType
+        for reference in self._findall(signed_info, "ds:Reference"):
+            if "Id" not in reference.attrib:
+                reference.set("Id", f"SignXMLReference{self._get_token()}")
+            data_object_format = SubElement(
+                signed_data_object_properties,
+                xades_tag("DataObjectFormat"),
+                nsmap=self.namespaces,
+                ObjectReference=f"#{reference.get('Id')}",
+            )
+            description = SubElement(data_object_format, xades_tag("Description"), nsmap=self.namespaces)
+            description.text = self.data_object_format.Description
+            mime_type = SubElement(data_object_format, xades_tag("MimeType"), nsmap=self.namespaces)
+            mime_type.text = self.data_object_format.MimeType
 
 
 class XAdESVerifier(XAdESProcessor, XMLVerifier):
