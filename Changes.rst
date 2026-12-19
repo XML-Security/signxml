@@ -1,3 +1,10 @@
+Changes for v5.5.1 (2026-12-19)
+===============================
+
+-  XAdES compatibility improvements to support all listed XAdES
+   signature algorithms except SLH-DSA while rejecting SHA-1 by default
+   (#325, #326)
+
 Changes for v5.5.0 (2026-12-18)
 ===============================
 
