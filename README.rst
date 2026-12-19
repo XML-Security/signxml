@@ -341,6 +341,20 @@ without a separate ``KeyInfo`` reference, set the expected count to two.
 Results follow the reference order in ``SignedInfo``, which varies by signer. Identify the signed XML payload
 by its expected element name and namespace.
 
+XPath signature exclusions
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+Some XAdES signers use XPath transforms to exclude all ``ds:Signature`` elements from a whole-document reference
+so that adding another signature does not invalidate earlier signatures. SignXML does not support XPath or XSLT
+transforms directly due to the security vulnerabilities that they introduce. However, SignXML does
+provide a fixed-function transform that exactly matches and supports a narrow set of expressions literally and
+removes the signature subtrees without evaluating XPath. This functionality is opt-in. If you require it to
+validate signatures, pass
+``expect_config=XAdESSignatureConfiguration(allow_xpath_signature_exclusion=True)`` to ``XAdESVerifier.verify()``.
+The following expressions are supported:
+
+* XPath 1.0 accepts only ``not(ancestor-or-self::ds:Signature)`` or ``not(ancestor-or-self::dsig:Signature)``.
+* Filter 2.0 accepts only ``/descendant::ds:Signature`` or ``//ds:Signature`` with ``Filter="subtract"``.
+
 Authors
 -------
 * `Andrey Kislyuk <https://github.com/kislyuk>`_ and SignXML contributors.
