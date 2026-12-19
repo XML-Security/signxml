@@ -99,7 +99,7 @@ class XAdESVerifyResult(VerifyResult):
 
 
 class XAdESProcessor(XMLSignatureProcessor):
-    schema_files: ClassVar[list[str]] = ["XAdESv141.xsd", "XAdES01903v141-201601.xsd", "XAdES01903v141-201506.xsd"]
+    schema_files: ClassVar[list[str]] = ["XAdES01903v141-202407.xsd", "XAdESv141.xsd", "XAdES01903v141-201506.xsd"]
     _schema_dir = os.path.normpath(os.path.join(os.path.dirname(__file__), "schemas"))
     # ETSI TS 119 312 V2.1.1, Table 16 omits the "eddsa-" prefix used by RFC 9231 section 2.3.12.
     _signature_method_aliases: ClassVar[dict[str, SignatureMethod]] = {
