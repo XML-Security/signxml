@@ -2517,6 +2517,36 @@ class TestXAdESInterop(unittest.TestCase):
         with self.assertRaisesRegex(InvalidDigest, "certificate digest"):
             self._verify("xml-sec/certificate-digest-mismatch.xml", self._xml_sec_fingerprint)
 
+    def test_xades_unsigned_properties_schema(self):
+        root = etree.fromstring((self._fixtures / "xml-sec/enveloped.xml").read_bytes())
+        signature = root.find("ds:Signature", namespaces)
+        properties = signature.find("ds:Object/xades:QualifyingProperties", namespaces)
+        unsigned = etree.fromstring(
+            f"""<UnsignedProperties xmlns="{namespaces.xades}" xmlns:v="{namespaces.xades141}" xmlns:ds="{namespaces.ds}">
+                <UnsignedSignatureProperties>
+                    <v:AnyValidationData><CertificateValues/></v:AnyValidationData>
+                    <v:RenewedDigestsV2>
+                        <ds:CanonicalizationMethod Algorithm="{CanonicalizationMethod.CANONICAL_XML_1_1.value}"/>
+                        <ds:DigestMethod Algorithm="{DigestAlgorithm.SHA256.value}"/>
+                        <v:RecomputedDigestValue>
+                            <v:NewSDODigestValue>AQ==</v:NewSDODigestValue>
+                            <v:OriginalRefDigest>Ag==</v:OriginalRefDigest>
+                        </v:RecomputedDigestValue>
+                    </v:RenewedDigestsV2>
+                </UnsignedSignatureProperties>
+            </UnsignedProperties>"""
+        )
+        properties.append(unsigned)
+        verifier = XAdESVerifier()
+        verifier.validate_schema(signature)
+        for tag in ("AnyValidationData", "RenewedDigestsV2"):
+            with self.subTest(tag=tag):
+                node = unsigned.find(f".//xades141:{tag}", namespaces)
+                invalid = etree.SubElement(node, f"{{{namespaces.xades141}}}Unknown")
+                with self.assertRaises(etree.DocumentInvalid):
+                    verifier.validate_schema(signature)
+                node.remove(invalid)
+
     @unittest.expectedFailure
     def test_xml_sec_wrong_target(self):
         with self.assertRaises(InvalidInput):
