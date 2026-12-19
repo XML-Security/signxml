@@ -16,7 +16,7 @@ Signature algorithms:
 - EC-DSA (EC-DLOG EC-DSA) FIPS Publication 186-4
 - EC-SDSA-opt (EC-DLOG EC-Schnorr) ISO/IEC 14888-3
 We do not yet support all of them here (issue 206 tracks the implementation of RFC 6931 identifiers required for that).
-The main difference with plain XML Signature is that HMAC algorithms are not supported, and SHA1 is deprecated.
+XAdES requires X.509 certificates. SHA-1 is available only for explicitly configured verification of old signatures.
 """
 
 from __future__ import annotations
@@ -34,7 +34,12 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from lxml.etree import SubElement, _Element
 
 from .. import SignatureConfiguration, VerifyResult, XMLSignatureProcessor, XMLSigner, XMLVerifier
-from ..algorithms import CanonicalizationMethod, DigestAlgorithm, digest_algorithm_implementations
+from ..algorithms import (
+    CanonicalizationMethod,
+    DigestAlgorithm,
+    _check_signing_algorithms,
+    digest_algorithm_implementations,
+)
 from ..exceptions import InvalidDigest, InvalidInput
 from ..util import SigningSettings, add_pem_header, ds_tag, namespaces, xades_tag
 
@@ -57,6 +62,8 @@ def _with_parent_signature(
 class XAdESSignatureConfiguration(SignatureConfiguration):
     """
     A subclass of :class:`signxml.SignatureConfiguration`, with default overrides as described below.
+
+    XAdES verification also applies ``digest_algorithms`` to certificate and signature policy digests.
     """
 
     expect_references: int | bool = 3
@@ -120,11 +127,14 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     """
 
     use_deprecated_legacy_signing_certificate: bool = False
-    legacy_signing_certificate_digest_algorithm: DigestAlgorithm = DigestAlgorithm.SHA1
+    legacy_signing_certificate_digest_algorithm: DigestAlgorithm = DigestAlgorithm.SHA256
     """
     Digest algorithm for certificates in **SigningCertificate** when
-    ``use_deprecated_legacy_signing_certificate`` is enabled. Defaults to SHA-1 for compatibility
-    with legacy profiles. This setting leaves reference and **SigningCertificateV2** digests unchanged.
+    ``use_deprecated_legacy_signing_certificate`` is enabled. Defaults to SHA-256.
+    This setting leaves reference and **SigningCertificateV2** digests unchanged.
+
+    SHA-1 is insecure for digital signatures. The signer rejects SHA-1 even in legacy mode.
+    See `SHA1 deprecation`_.
     """
 
     def __init__(
@@ -226,8 +236,13 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         signing_time.text = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
     def add_signing_certificate(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
-        # Emit either legacy SigningCertificate (SHA1 by default + IssuerSerial) or SigningCertificateV2
-        cert_tag = "SigningCertificate" if self.use_deprecated_legacy_signing_certificate else "SigningCertificateV2"
+        if self.use_deprecated_legacy_signing_certificate:
+            cert_tag = "SigningCertificate"
+            cert_digest_algorithm = DigestAlgorithm(self.legacy_signing_certificate_digest_algorithm)
+        else:
+            cert_tag = "SigningCertificateV2"
+            cert_digest_algorithm = self.digest_alg
+        _check_signing_algorithms(cert_digest_algorithm)
         signing_cert = SubElement(signed_signature_properties, xades_tag(cert_tag), nsmap=self.namespaces)
         assert signing_settings.cert_chain is not None
         for cert in signing_settings.cert_chain:
@@ -236,41 +251,27 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             else:
                 loaded_cert = x509.load_pem_x509_certificate(add_pem_header(cert))
             der_encoded_cert = loaded_cert.public_bytes(Encoding.DER)
+            cert_digest_bytes = self._get_digest(der_encoded_cert, algorithm=cert_digest_algorithm)
+            cert_node = SubElement(signing_cert, xades_tag("Cert"), nsmap=self.namespaces)
+            cert_digest = SubElement(cert_node, xades_tag("CertDigest"), nsmap=self.namespaces)
+            SubElement(
+                cert_digest, ds_tag("DigestMethod"), nsmap=self.namespaces, Algorithm=cert_digest_algorithm.value
+            )
+            digest_value_node = SubElement(cert_digest, ds_tag("DigestValue"), nsmap=self.namespaces)
+            digest_value_node.text = b64encode(cert_digest_bytes).decode()
 
-            # Legacy SigningCertificate
             if self.use_deprecated_legacy_signing_certificate:
-                cert_digest_algorithm = DigestAlgorithm(self.legacy_signing_certificate_digest_algorithm)
-                cert_digest_bytes = self._get_digest(der_encoded_cert, algorithm=cert_digest_algorithm)
-                cert_node_legacy = SubElement(signing_cert, xades_tag("Cert"), nsmap=self.namespaces)
-                cert_digest = SubElement(cert_node_legacy, xades_tag("CertDigest"), nsmap=self.namespaces)
-                SubElement(
-                    cert_digest, ds_tag("DigestMethod"), nsmap=self.namespaces, Algorithm=cert_digest_algorithm.value
-                )
-                digest_value_node = SubElement(cert_digest, ds_tag("DigestValue"), nsmap=self.namespaces)
-                digest_value_node.text = b64encode(cert_digest_bytes).decode()
-                issuer_serial = SubElement(cert_node_legacy, xades_tag("IssuerSerial"), nsmap=self.namespaces)
+                issuer_serial = SubElement(cert_node, xades_tag("IssuerSerial"), nsmap=self.namespaces)
                 issuer_name = SubElement(issuer_serial, ds_tag("X509IssuerName"), nsmap=self.namespaces)
                 # Format each RDN separately to keep the root-to-leaf order required by CAOC (#281).
                 issuer_name.text = ",".join(rdn.rfc4514_string() for rdn in loaded_cert.issuer.rdns)
                 serial_number = SubElement(issuer_serial, ds_tag("X509SerialNumber"), nsmap=self.namespaces)
                 serial_number.text = str(loaded_cert.serial_number)
-                continue
-
-            # SigningCertificateV2 (current default)
-            cert_digest_bytes = self._get_digest(der_encoded_cert, algorithm=self.digest_alg)
-            cert_node = SubElement(signing_cert, xades_tag("Cert"), nsmap=self.namespaces)
-            cert_digest = SubElement(cert_node, xades_tag("CertDigest"), nsmap=self.namespaces)
-            SubElement(cert_digest, ds_tag("DigestMethod"), nsmap=self.namespaces, Algorithm=self.digest_alg.value)
-            digest_value_node = SubElement(cert_digest, ds_tag("DigestValue"), nsmap=self.namespaces)
-            digest_value_node.text = b64encode(cert_digest_bytes).decode()
-
-            # issuer_serial_number = loaded_cert.get_serial_number()
-            # issuer_serial_bytes = long_to_bytes(issuer_serial_number)
-            # issuer_serial_v2 = SubElement(cert_node, xades_tag("IssuerSerialV2"), nsmap=self.namespaces)
-            # issuer_serial_v2.text = b64encode(issuer_serial_bytes).decode()
 
     def add_signature_policy_identifier(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
         if self.signature_policy is not None:
+            digest_alg = DigestAlgorithm(self.signature_policy.DigestMethod)
+            _check_signing_algorithms(digest_alg)
             signature_policy_identifier = SubElement(
                 signed_signature_properties, xades_tag("SignaturePolicyIdentifier"), nsmap=self.namespaces
             )
@@ -283,7 +284,6 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             description = SubElement(sig_policy_id, xades_tag("Description"), nsmap=self.namespaces)
             description.text = self.signature_policy.Description
             sig_policy_hash = SubElement(signature_policy_id, xades_tag("SigPolicyHash"), nsmap=self.namespaces)
-            digest_alg = DigestAlgorithm(self.signature_policy.DigestMethod)
             SubElement(sig_policy_hash, ds_tag("DigestMethod"), nsmap=self.namespaces, Algorithm=digest_alg.value)
             digest_value_node = SubElement(sig_policy_hash, ds_tag("DigestValue"), nsmap=self.namespaces)
             digest_value_node.text = self.signature_policy.DigestValue
@@ -363,6 +363,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         for cert_idx, cert in enumerate(self._findall(signing_cert_node, "xades:Cert")):
             cert_digest = self._find(cert, "xades:CertDigest")
             digest_alg = DigestAlgorithm(self._find(cert_digest, "DigestMethod").get("Algorithm"))
+            self.check_digest_alg_expected(digest_alg)
             digest_value = self._find(cert_digest, "DigestValue")
             # check spec for specific method of retrieving cert
             digest_alg_impl = digest_algorithm_implementations[digest_alg]()
@@ -398,11 +399,19 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         elif signing_cert_v2_node is not None:
             self._verify_cert_digest(signing_cert_v2_node, certs=certs, signing_cert=signing_cert)
 
-    def _verify_signature_policy(self, verify_result: VerifyResult, expect_signature_policy: XAdESSignaturePolicy):
-        signed_signature_props = self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
+    def _verify_signature_policy(self, signed_signature_props, expect_signature_policy: XAdESSignaturePolicy | None):
         signature_policy_id = self._find(
-            signed_signature_props, "xades:SignaturePolicyIdentifier/xades:SignaturePolicyId"
+            signed_signature_props,
+            "xades:SignaturePolicyIdentifier/xades:SignaturePolicyId",
+            require=expect_signature_policy is not None,
         )
+        if signature_policy_id is None:
+            return
+        sig_policy_hash = self._find(signature_policy_id, "xades:SigPolicyHash")
+        digest_alg = DigestAlgorithm(self._find(sig_policy_hash, "DigestMethod").get("Algorithm"))
+        self.check_digest_alg_expected(digest_alg)
+        if expect_signature_policy is None:
+            return
         sig_policy_id = self._find(signature_policy_id, "xades:SigPolicyId")
         identifier = self._find(sig_policy_id, "xades:Identifier")
         if identifier.text != expect_signature_policy.Identifier:
@@ -410,8 +419,6 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
                 f"Expected to find signature policy identifier {expect_signature_policy.Identifier}, "
                 f"but found {identifier.text}"
             )
-        sig_policy_hash = self._find(signature_policy_id, "xades:SigPolicyHash")
-        digest_alg = DigestAlgorithm(self._find(sig_policy_hash, "DigestMethod").get("Algorithm"))
         if digest_alg != expect_signature_policy.DigestMethod:
             raise InvalidInput(
                 f"Expected to find signature digest algorithm {expect_signature_policy.DigestMethod}, "
@@ -424,11 +431,9 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
     def _verify_signed_properties(self, verify_result):
         self._verify_signing_time(verify_result)
         self._verify_cert_digests(verify_result)
-        if self.expect_signature_policy is not None:
-            self._verify_signature_policy(
-                verify_result=verify_result, expect_signature_policy=self.expect_signature_policy
-            )
-        return self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
+        signed_signature_props = self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
+        self._verify_signature_policy(signed_signature_props, self.expect_signature_policy)
+        return signed_signature_props
 
     def verify(
         self,
@@ -450,12 +455,13 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             carrying strings and the digest method identifier for the element.
         :param expect_config:
             Expected signature configuration. Pass a :class:`XAdESSignatureConfiguration` object to describe expected
-            properties of the verified signature. Signatures with unexpected configurations will fail validation.
+            properties of the verified signature. XAdES requires ``require_x509=True`` even when you supply a
+            trusted certificate. This also applies to the deprecated ``require_x509`` keyword argument.
         :param xml_verifier_args:
             Parameters to pass to :meth:`signxml.XMLVerifier.verify`.
         """
         self.expect_signature_policy = expect_signature_policy
-        if expect_config.require_x509 is not True:
+        if expect_config.require_x509 is not True or xml_verifier_args.get("require_x509", True) is not True:
             raise InvalidInput("XAdES signatures require X509")
         verify_results = super().verify(data, expect_config=expect_config, **xml_verifier_args)
         if not isinstance(verify_results, list):
