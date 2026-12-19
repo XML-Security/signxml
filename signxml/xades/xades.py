@@ -23,28 +23,40 @@ import secrets
 from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from functools import wraps
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from lxml.etree import Element, SubElement, _Element
+from lxml.etree import Element, SubElement, _Element, strip_elements
 
 from .. import SignatureConfiguration, VerifyResult, XMLSignatureProcessor, XMLSigner, XMLVerifier
 from ..algorithms import (
     CanonicalizationMethod,
     DigestAlgorithm,
+    SignatureConstructionMethod,
     SignatureMethod,
     _check_signing_algorithms,
     digest_algorithm_implementations,
 )
 from ..exceptions import InvalidDigest, InvalidInput
 from ..util import SigningSettings, add_pem_header, ds_tag, namespaces, xades_tag
-from ._xpath import _filter_document, _has_xpath
 
 if TYPE_CHECKING:
     from typing import Callable, Concatenate, ParamSpec
 
     _P = ParamSpec("_P")
+
+
+_XPATH = "http://www.w3.org/TR/1999/REC-xpath-19991116"
+_FILTER2 = "http://www.w3.org/2002/06/xmldsig-filter2"
+_SIGNATURE_EXCLUSIONS = {
+    (_XPATH, "not(ancestor-or-self::ds:Signature)"): "ds",
+    (_XPATH, "not(ancestor-or-self::dsig:Signature)"): "dsig",
+    (_FILTER2, "/descendant::ds:Signature"): "ds",
+    (_FILTER2, "/descendant::dsig:Signature"): "dsig",
+    (_FILTER2, "//ds:Signature"): "ds",
+    (_FILTER2, "//dsig:Signature"): "dsig",
+}
 
 
 def _with_parent_signature(
@@ -71,26 +83,13 @@ class XAdESSignatureConfiguration(SignatureConfiguration):
     are present. Specify the expected number of references here.
     """
 
-    xpath_profile: Literal["exclude-signatures", "myinvois", "zatca"] | None = None
+    allow_xpath_signature_exclusion: bool = False
     """
-    Require a fixed XPath transform sequence on one enveloped document reference (``URI=""``).
-    By default all XPath transforms are rejected. For example, pass
-    ``XAdESSignatureConfiguration(xpath_profile="exclude-signatures", expect_references=2)``
-    for a document and its signed properties.
-
-    * ``"exclude-signatures"`` removes all XML Signature subtrees. It accepts
-      ``not(ancestor-or-self::ds:Signature)`` or Filter 2.0 subtraction of
-      ``/descendant::ds:Signature`` or ``//ds:Signature`` with the ``ds`` or ``dsig`` prefix.
-    * ``"myinvois"`` removes UBL invoice extensions and the UBL signature.
-    * ``"zatca"`` also removes the QR document reference.
-
-    The invoice profiles recognize the published leading ``//`` spellings as fixed instructions
-    to exclude those subtrees. Literal XPath evaluation would discard the entire invoice.
-    These profiles require a digest of the remaining invoice. They do not validate invoice business rules.
-
-    No supplied expression is executed. Only same-document references are allowed with this setting.
-    Choose the profile in your application, independently of the document. Use the document
-    result's ``signed_xml`` or ``signed_data``. Excluded content is outside that reference's digest.
+    Allow fixed transforms that exclude all XML Signature elements from a whole-document reference.
+    Recognizes XPath 1.0 ``not(ancestor-or-self::ds:Signature)`` and Filter 2.0 subtraction of
+    ``/descendant::ds:Signature`` or ``//ds:Signature``, with ``ds`` or ``dsig`` bound to the XML
+    Signature namespace. No expression is evaluated. When enabled, only same-document references
+    are allowed. Use the returned ``signed_xml`` or ``signed_data`` to access the covered content.
     """
 
 
@@ -362,28 +361,71 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
     expect_signature_policy: XAdESSignaturePolicy | None
 
     @property
-    def _xpath_profile(self) -> str | None:
-        return self.config.xpath_profile if isinstance(self.config, XAdESSignatureConfiguration) else None
+    def _allow_xpath_signature_exclusion(self) -> bool:
+        return (
+            isinstance(self.config, XAdESSignatureConfiguration) and self.config.allow_xpath_signature_exclusion is True
+        )
 
     def _resolve_reference(self, doc_root, reference, uri_resolver=None):
-        if self._xpath_profile is None:
-            if uri_resolver is not None and any(_has_xpath(t) for t in self._findall(reference, "Transforms")):
-                raise InvalidInput("Unsupported transform algorithm: XPath")
-            return super()._resolve_reference(doc_root, reference, uri_resolver)
+        if uri_resolver is not None and (
+            self._allow_xpath_signature_exclusion
+            or any(
+                t.get("Algorithm") in (_XPATH, _FILTER2) for t in self._findall(reference, "ds:Transforms/ds:Transform")
+            )
+        ):
+            uri_resolver = None
+        return super()._resolve_reference(doc_root, reference, uri_resolver)
 
-        transforms = self._findall(reference, "Transforms")
-        if len(transforms) > 1:
-            raise InvalidInput("Multiple Transforms elements on one reference")
-        if (reference.get("URI") == "") != any(_has_xpath(t) for t in transforms):
-            raise InvalidInput("Expected an XPath transform only on the document reference")
-        # Never invoke a caller-supplied resolver, even for another reference.
-        return super()._resolve_reference(doc_root, reference)
+    def _check_signature_exclusion(self, transform, reference):
+        algorithm = transform.get("Algorithm")
+        node = transform[0]
+        tag = f"{{{_FILTER2}}}XPath" if algorithm == _FILTER2 else ds_tag("XPath")
+        attrs = {"Filter": "subtract"} if algorithm == _FILTER2 else {}
+        if node.tag != tag or node.attrib != attrs or len(node) or (node.tail or "").strip():
+            raise InvalidInput("Unexpected XPath parameter")
+        prefix = _SIGNATURE_EXCLUSIONS.get((algorithm, node.text))
+        if prefix is None:
+            raise InvalidInput("Unsupported XPath signature exclusion")
+
+        # Exclusive canonicalization can omit a prefix used only in text. Check its original binding.
+        original = reference.findall(f"{ds_tag('Transforms')}/{ds_tag('Transform')}/{tag}")
+        if len(original) != 1 or original[0].text != node.text or original[0].nsmap.get(prefix) != namespaces.ds:
+            raise InvalidInput("Unexpected XPath namespace or expression")
 
     def _apply_transforms(self, payload, *, transforms_node, signature):
-        if self._xpath_profile is not None and _has_xpath(transforms_node):
-            algorithm = _filter_document(payload, transforms_node, signature, self._xpath_profile)
-            return self._c14n(payload, algorithm=algorithm)
-        return super()._apply_transforms(payload, transforms_node=transforms_node, signature=signature)
+        algorithms = tuple(t.get("Algorithm") for t in transforms_node) if transforms_node is not None else ()
+        if not self._allow_xpath_signature_exclusion or not (_XPATH in algorithms or _FILTER2 in algorithms):
+            return super()._apply_transforms(payload, transforms_node=transforms_node, signature=signature)
+
+        reference = transforms_node.getparent()
+        refs = [r for r in self._findall(signature, "ds:SignedInfo/ds:Reference") if r.get("URI") == ""]
+        if reference.get("URI") != "" or len(refs) != 1 or payload.tag == ds_tag("Signature"):
+            raise InvalidInput("Expected one whole-document reference for XPath signature exclusion")
+        if len(self._findall(reference, "Transforms")) != 1:
+            raise InvalidInput("Expected one Transforms element")
+
+        enveloped = SignatureConstructionMethod.enveloped.value
+        inclusive = CanonicalizationMethod.CANONICAL_XML_1_0
+        exclusive = CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0
+        chains = ((_XPATH,), (_FILTER2,), (enveloped, _XPATH))
+        if algorithms in chains or algorithms == (enveloped, inclusive.value, _XPATH):
+            # A final XPath transform produces a node-set, implicitly canonicalized with C14N 1.0.
+            exclusion, method = transforms_node[-1], inclusive
+        elif algorithms[:-1] in chains and algorithms[-1] in (inclusive.value, exclusive.value):
+            exclusion, method = transforms_node[-2], CanonicalizationMethod(algorithms[-1])
+        else:
+            raise InvalidInput("Unsupported XPath transform sequence")
+
+        for t in transforms_node:
+            if t.tag != ds_tag("Transform") or set(t.attrib) != {"Algorithm"} or (t.text or "").strip():
+                raise InvalidInput("Unexpected transform parameters")
+            if len(t) != (1 if t is exclusion else 0):
+                raise InvalidInput("Expected a single XPath parameter")
+
+        self._check_signature_exclusion(exclusion, refs[0])
+        # Remove whole signature subtrees, retaining text between them. Never evaluate XPath.
+        strip_elements(payload, ds_tag("Signature"), with_tail=False)
+        return self._c14n(payload, algorithm=method)
 
     # TODO: document/support SignatureTimeStamp / timestamp attestation
     # SignatureTimeStamp is required by certain profiles but is an unsigned property
@@ -539,11 +581,8 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             Parameters to pass to :meth:`signxml.XMLVerifier.verify`.
         """
         self.expect_signature_policy = expect_signature_policy
-        if "xpath_profile" in xml_verifier_args:
-            raise InvalidInput("Set xpath_profile on XAdESSignatureConfiguration")
-        if isinstance(expect_config, XAdESSignatureConfiguration) and expect_config.xpath_profile is not None:
-            if expect_config.xpath_profile not in ("exclude-signatures", "myinvois", "zatca"):
-                raise InvalidInput("Unknown XAdES XPath profile")
+        if "allow_xpath_signature_exclusion" in xml_verifier_args:
+            raise InvalidInput("Set allow_xpath_signature_exclusion on XAdESSignatureConfiguration")
         if expect_config.require_x509 is not True or xml_verifier_args.get("require_x509", True) is not True:
             raise InvalidInput("XAdES signatures require X509")
         verify_results = super().verify(data, expect_config=expect_config, **xml_verifier_args)
@@ -559,8 +598,6 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         i = indices[0]
         result = verify_results[i]
         references = self._findall(result.signature_xml, "ds:SignedInfo/ds:Reference")
-        if self._xpath_profile is not None and sum(ref.get("URI") == "" for ref in references) != 1:
-            raise InvalidInput("Expected one enveloped document reference for the XPath profile")
         self._verify_signed_properties_reference(result, references[i])
         verify_results[i] = XAdESVerifyResult(
             signed_data=result.signed_data,
