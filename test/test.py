@@ -340,6 +340,32 @@ class TestVerifyXML(unittest.TestCase, LoadExampleKeys):
                 with self.assertRaises(InvalidDigest):
                     XMLVerifier().verify(root, hmac_key=b"secret", expect_config=config)
 
+    def test_enveloped_signature_tail(self):
+        root = etree.fromstring(
+            b'<data>before<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Id="placeholder"/>after</data>'
+        )
+        signed = XMLSigner(signature_algorithm=SignatureMethod.HMAC_SHA256).sign(root, key=b"secret")
+        config = SignatureConfiguration(require_x509=False)
+        result = XMLVerifier().verify(signed, hmac_key=b"secret", expect_config=config)
+        self.assertEqual(result.signed_data, b"<data>beforeafter</data>")
+        self.assertIsNone(result.signature_xml.tail)
+
+        signed.find(ds_tag("Signature")).tail = "tampered"
+        with self.assertRaises(InvalidDigest):
+            XMLVerifier().verify(signed, hmac_key=b"secret", expect_config=config)
+
+    def test_signature_tail_outside_reference(self):
+        root = etree.fromstring(b'<root><data Id="part">hello</data></root>')
+        signed = XMLSigner(signature_algorithm=SignatureMethod.HMAC_SHA256).sign(
+            root, key=b"secret", reference_uri="#part"
+        )
+        signed.find(ds_tag("Signature")).tail = "outside the signed fragment"
+        result = XMLVerifier().verify(
+            signed, hmac_key=b"secret", expect_config=SignatureConfiguration(require_x509=False)
+        )
+        self.assertEqual(result.signed_data, b'<data Id="part">hello</data>')
+        self.assertIsNone(result.signature_xml.tail)
+
     def test_reference_transform_isolation(self):
         source = (
             b'<data xmlns:ds="http://www.w3.org/2000/09/xmldsig#" ID="data">'
@@ -2670,7 +2696,7 @@ class TestXAdESXPath(unittest.TestCase, LoadExampleKeys):
             fingerprint = "a390d4d4774879ef567eb55875997a036ef3819e1ab515d3baaea29d62425d67"
             count = 3
         else:
-            # Both XMLSec signatures cover the report, including the text after each signature.
+            # Generated for SignXML with XMLSec. Both signatures cover the text after each signature.
             path = self._fixtures / "interop/xpath" / name
             fingerprint = "1c57255040b6cf78d3b5acd529381c57eca6a5e81d52192e0f0617232506e785"
             count = 2
