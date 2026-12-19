@@ -569,7 +569,8 @@ class XMLVerifier(XMLSignatureProcessor):
         signature_ref = self._get_signature(root)
 
         # We could do a deep copy here, but it wouldn't preserve root level namespaces
-        signature = self._fromstring(self._tostring(signature_ref))
+        # A signature's tail belongs to the signed document, outside the signature.
+        signature = self._fromstring(self._tostring(signature_ref, with_tail=False))
 
         if validate_schema:
             self.validate_schema(signature)

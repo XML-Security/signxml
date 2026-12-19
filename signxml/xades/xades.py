@@ -23,7 +23,7 @@ import secrets
 from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from functools import wraps
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -39,6 +39,7 @@ from ..algorithms import (
 )
 from ..exceptions import InvalidDigest, InvalidInput
 from ..util import SigningSettings, add_pem_header, ds_tag, namespaces, xades_tag
+from ._xpath import _filter_document, _has_xpath
 
 if TYPE_CHECKING:
     from typing import Callable, Concatenate, ParamSpec
@@ -68,6 +69,28 @@ class XAdESSignatureConfiguration(SignatureConfiguration):
     By default, XAdES signatures carry 3 references (the original data reference, the KeyInfo (X.509 certificate)
     reference, and the signed properties reference). Signatures can carry more references if more data or extensions
     are present. Specify the expected number of references here.
+    """
+
+    xpath_profile: Literal["exclude-signatures", "myinvois", "zatca"] | None = None
+    """
+    Require a fixed XPath transform sequence on one enveloped document reference (``URI=""``).
+    By default all XPath transforms are rejected. For example, pass
+    ``XAdESSignatureConfiguration(xpath_profile="exclude-signatures", expect_references=2)``
+    for a document and its signed properties.
+
+    * ``"exclude-signatures"`` removes all XML Signature subtrees. It accepts
+      ``not(ancestor-or-self::ds:Signature)`` or Filter 2.0 subtraction of
+      ``/descendant::ds:Signature`` or ``//ds:Signature`` with the ``ds`` or ``dsig`` prefix.
+    * ``"myinvois"`` removes UBL invoice extensions and the UBL signature.
+    * ``"zatca"`` also removes the QR document reference.
+
+    The invoice profiles recognize the published leading ``//`` spellings as fixed instructions
+    to exclude those subtrees. Literal XPath evaluation would discard the entire invoice.
+    These profiles require a digest of the remaining invoice. They do not validate invoice business rules.
+
+    No supplied expression is executed. Only same-document references are allowed with this setting.
+    Choose the profile in your application, independently of the document. Use the document
+    result's ``signed_xml`` or ``signed_data``. Excluded content is outside that reference's digest.
     """
 
 
@@ -338,6 +361,30 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
 
     expect_signature_policy: XAdESSignaturePolicy | None
 
+    @property
+    def _xpath_profile(self) -> str | None:
+        return self.config.xpath_profile if isinstance(self.config, XAdESSignatureConfiguration) else None
+
+    def _resolve_reference(self, doc_root, reference, uri_resolver=None):
+        if self._xpath_profile is None:
+            if uri_resolver is not None and any(_has_xpath(t) for t in self._findall(reference, "Transforms")):
+                raise InvalidInput("Unsupported transform algorithm: XPath")
+            return super()._resolve_reference(doc_root, reference, uri_resolver)
+
+        transforms = self._findall(reference, "Transforms")
+        if len(transforms) > 1:
+            raise InvalidInput("Multiple Transforms elements on one reference")
+        if (reference.get("URI") == "") != any(_has_xpath(t) for t in transforms):
+            raise InvalidInput("Expected an XPath transform only on the document reference")
+        # Never invoke a caller-supplied resolver, even for another reference.
+        return super()._resolve_reference(doc_root, reference)
+
+    def _apply_transforms(self, payload, *, transforms_node, signature):
+        if self._xpath_profile is not None and _has_xpath(transforms_node):
+            algorithm = _filter_document(payload, transforms_node, signature, self._xpath_profile)
+            return self._c14n(payload, algorithm=algorithm)
+        return super()._apply_transforms(payload, transforms_node=transforms_node, signature=signature)
+
     # TODO: document/support SignatureTimeStamp / timestamp attestation
     # SignatureTimeStamp is required by certain profiles but is an unsigned property
     def _verify_signing_time(self, verify_result: VerifyResult):
@@ -492,6 +539,11 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             Parameters to pass to :meth:`signxml.XMLVerifier.verify`.
         """
         self.expect_signature_policy = expect_signature_policy
+        if "xpath_profile" in xml_verifier_args:
+            raise InvalidInput("Set xpath_profile on XAdESSignatureConfiguration")
+        if isinstance(expect_config, XAdESSignatureConfiguration) and expect_config.xpath_profile is not None:
+            if expect_config.xpath_profile not in ("exclude-signatures", "myinvois", "zatca"):
+                raise InvalidInput("Unknown XAdES XPath profile")
         if expect_config.require_x509 is not True or xml_verifier_args.get("require_x509", True) is not True:
             raise InvalidInput("XAdES signatures require X509")
         verify_results = super().verify(data, expect_config=expect_config, **xml_verifier_args)
@@ -507,6 +559,8 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         i = indices[0]
         result = verify_results[i]
         references = self._findall(result.signature_xml, "ds:SignedInfo/ds:Reference")
+        if self._xpath_profile is not None and sum(ref.get("URI") == "" for ref in references) != 1:
+            raise InvalidInput("Expected one enveloped document reference for the XPath profile")
         self._verify_signed_properties_reference(result, references[i])
         verify_results[i] = XAdESVerifyResult(
             signed_data=result.signed_data,

@@ -2659,5 +2659,211 @@ class TestXAdESInterop(unittest.TestCase):
         self.assertIsNotNone(props.find("xades:SignaturePolicyIdentifier/xades:SignaturePolicyImplied", namespaces))
 
 
+class TestXAdESXPath(unittest.TestCase, LoadExampleKeys):
+    _xpath = "http://www.w3.org/TR/1999/REC-xpath-19991116"
+    _filter2 = "http://www.w3.org/2002/06/xmldsig-filter2"
+    _fixtures = Path(__file__).parent / "xades"
+    _ubl = "urn:oasis:names:specification:ubl:schema:xsd:"
+
+    def _fixture(self, name):
+        # Original XMLSec 1.3.12 vectors. Both sibling signatures cover the report,
+        # including the text after each signature. Only the first is verified here.
+        if name == "TEST_S1a_C1a_InTL_VALID.xml":
+            path = self._fixtures / name
+            fingerprint = "a390d4d4774879ef567eb55875997a036ef3819e1ab515d3baaea29d62425d67"
+            count = 3
+        else:
+            path = self._fixtures / "interop/xpath" / name
+            fingerprint = "1c57255040b6cf78d3b5acd529381c57eca6a5e81d52192e0f0617232506e785"
+            count = 2
+        data = path.read_bytes()
+        cert_text = etree.fromstring(data).findtext(".//ds:X509Certificate", namespaces=namespaces)
+        cert = x509.load_der_x509_certificate(b64decode(cert_text))
+        self.assertEqual(cert.fingerprint(hashes.SHA256()).hex(), fingerprint)
+        config = XAdESSignatureConfiguration(
+            expect_references=count, verification_time=get_cert_midpoint_verification_time(cert_text)
+        )
+        return data, cert, config
+
+    def test_signature_exclusions(self):
+        for name in ("TEST_S1a_C1a_InTL_VALID.xml", "enveloped.xml", "subtract.xml"):
+            with self.subTest(fixture=name):
+                data, cert, config = self._fixture(name)
+                opted_in = replace(config, xpath_profile="exclude-signatures")
+                verifier = XAdESVerifier()
+                results = verifier.verify(data, x509_cert=cert, expect_config=opted_in)
+                self.assertIsInstance(results[1], XAdESVerifyResult)
+                if config.expect_references == 3:
+                    self.assertEqual(results[0].signed_data, b"<Data><DataToSign>PLEASE SIGN ME!!!</DataToSign></Data>")
+                else:
+                    self.assertEqual(results[0].signed_data, b"<Report>First and last<Amount>120</Amount></Report>")
+                    with self.assertRaises(InvalidDigest):
+                        verifier.verify(data.replace(b"and ", b"or ", 1), x509_cert=cert, expect_config=opted_in)
+                self.assertIsNone(results[0].signed_xml.find(".//ds:Signature", namespaces))
+                with self.assertRaisesRegex(InvalidInput, "Unsupported transform"):
+                    verifier.verify(data, x509_cert=cert, expect_config=config)
+                with self.assertRaisesRegex(InvalidInput, "Unsupported transform"):
+                    XMLVerifier().verify(data, x509_cert=cert, expect_config=opted_in)
+
+    def test_xpath_namespace_binding(self):
+        data, cert, config = self._fixture("TEST_S1a_C1a_InTL_VALID.xml")
+        # Exclusive C14N omits this declaration, so the signature value still verifies.
+        data = data.replace(b'xmlns:dsig="http://www.w3.org/2000/09/xmldsig#"', b'xmlns:dsig="urn:other"', 1)
+        with self.assertRaisesRegex(InvalidInput, "XPath namespace"):
+            XAdESVerifier().verify(
+                data, x509_cert=cert, expect_config=replace(config, xpath_profile="exclude-signatures")
+            )
+
+    def test_xpath_profile_must_match(self):
+        cert, key = self.load_example_keys()
+        data = XAdESSigner().sign(etree.Element("Doc"), key=key, cert=cert)
+        verify = partial(XAdESVerifier().verify, data, x509_cert=cert)
+        with self.assertRaisesRegex(InvalidInput, "Unknown XAdES XPath profile"):
+            verify(expect_config=replace(xades_example_cert, xpath_profile="other"))
+        with self.assertRaisesRegex(InvalidInput, "Expected an XPath transform"):
+            verify(expect_config=replace(xades_example_cert, xpath_profile="exclude-signatures"))
+        with self.assertRaisesRegex(InvalidInput, "XAdESSignatureConfiguration"):
+            verify(xpath_profile="exclude-signatures")
+
+    def _sign(self, doc, edit):
+        # Change the reference before SignedInfo is signed so verification reaches the transform checks.
+        def annotate(sig_root, signing_settings):
+            refs = sig_root.findall("ds:SignedInfo/ds:Reference", namespaces)
+            edit(refs, refs[0].find(ds_tag("Transforms")))
+
+        cert, key = self.load_example_keys()
+        signer = XAdESSigner()
+        signer.signature_annotators.append(annotate)
+        return signer.sign(doc, key=key, cert=cert), cert
+
+    def test_reject_other_expressions_and_parameters(self):
+        def edit(refs, transforms):
+            transform = transforms[0]
+            transform.set("Algorithm", algorithm)
+            transform.append(etree.fromstring(parameter))
+
+        config = replace(xades_example_cert, xpath_profile="exclude-signatures")
+        for algorithm, parameter in (
+            (self._xpath, f'<XPath xmlns="{namespaces.ds}">true()</XPath>'),
+            (self._xpath, f'<XPath xmlns="{namespaces.ds}">document("file:///outside.xml")</XPath>'),
+            (self._xpath, f'<XPath xmlns="{namespaces.ds}">not(ancestor-or-self::ds:Amount)</XPath>'),
+            (self._xpath, f'<XPath xmlns="{namespaces.ds}">not(ancestor-or-self::ds:Signature)<Other/></XPath>'),
+            (self._xpath, f'<XPath xmlns="{namespaces.ds}">{"x" * 1024}</XPath>'),
+            (self._filter2, f'<XPath xmlns="{self._filter2}" Filter="union">//ds:Signature</XPath>'),
+            (self._filter2, f'<XPath xmlns="{self._filter2}" Filter="subtract">//ds:Amount</XPath>'),
+            (self._filter2, f'<XPath xmlns="{namespaces.ds}" Filter="subtract">//ds:Signature</XPath>'),
+        ):
+            with self.subTest(parameter=parameter):
+                signed, cert = self._sign(etree.Element("Doc"), edit)
+                with self.assertRaises(InvalidInput):
+                    XAdESVerifier().verify(signed, x509_cert=cert, expect_config=config, validate_schema=False)
+
+    def test_xpath_scope(self):
+        def edit(refs, transforms):
+            transform = transforms[0]
+            transform.set("Algorithm", self._xpath)
+            node = etree.SubElement(transform, ds_tag("XPath"))
+            node.text = "not(ancestor-or-self::ds:Signature)"
+            change(refs, transforms, transform, node)
+
+        config = replace(xades_example_cert, xpath_profile="exclude-signatures")
+        for change in (
+            lambda refs, ts, t, node: refs[0].set("URI", "https://example.invalid/data"),
+            lambda refs, ts, t, node: refs[0].set("URI", "#part"),
+            lambda refs, ts, t, node: refs[1].set("URI", "file:///outside.xml"),
+            lambda refs, ts, t, node: refs[1].append(etree.fromstring(etree.tostring(ts))),
+            lambda refs, ts, t, node: refs[1].set("URI", ""),
+            lambda refs, ts, t, node: t.append(etree.fromstring(etree.tostring(node))),
+            lambda refs, ts, t, node: ts.append(etree.fromstring(etree.tostring(t))),
+            lambda refs, ts, t, node: ts[1].set("Algorithm", namespaces.ds + "base64"),
+            lambda refs, ts, t, node: t.set("Unexpected", "true"),
+        ):
+            with self.subTest(change=change):
+                signed, cert = self._sign(etree.fromstring(b'<Doc><Item Id="part"/></Doc>'), edit)
+                resolver = Mock(side_effect=AssertionError("External access"))
+                with self.assertRaises(InvalidInput):
+                    XAdESVerifier().verify(
+                        signed, x509_cert=cert, expect_config=config, uri_resolver=resolver, validate_schema=False
+                    )
+                resolver.assert_not_called()
+
+    def test_invoice_coverage(self):
+        data, cert, config = self._fixture("invoice.xml")
+        verify = partial(XAdESVerifier().verify, x509_cert=cert, expect_config=replace(config, xpath_profile="zatca"))
+        payload, props = verify(data)
+        self.assertNotIn(b">QR<", payload.signed_data)
+        self.assertIn(b">PIH<", payload.signed_data)
+        self.assertIsInstance(props, XAdESVerifyResult)
+        with self.assertRaises(InvalidDigest):
+            verify(data.replace(b">PIH<", b">other<"))
+        with self.assertRaises(InvalidInput):
+            verify(data, expect_config=replace(config, xpath_profile="myinvois"))
+        # Only the selected extension path and a single QR reference may be omitted.
+        for name in ("UBLExtensions", "AdditionalDocumentReference"):
+            doc = etree.fromstring(data)
+            node = doc.find(f"{{*}}{name}")
+            doc.append(etree.fromstring(etree.tostring(node)))
+            with self.assertRaises(InvalidInput):
+                verify(doc, validate_schema=False)
+        doc = etree.fromstring(data)
+        doc.find(".//{*}SignatureInformation").tag = "Other"
+        with self.assertRaisesRegex(InvalidInput, "inside UBL extensions"):
+            verify(doc)
+        # Literal evaluation of the leading // in this XMLSec vector signed empty content.
+        data, cert, config = self._fixture("empty-digest.xml")
+        with self.assertRaises(InvalidDigest):
+            XAdESVerifier().verify(data, x509_cert=cert, expect_config=replace(config, xpath_profile="myinvois"))
+
+    def test_published_invoice_templates(self):
+        def edit(refs, transforms):
+            transforms.clear()
+            for name in exclusions:
+                t = etree.SubElement(transforms, ds_tag("Transform"), Algorithm=self._xpath)
+                etree.SubElement(t, ds_tag("XPath")).text = f"not(//ancestor-or-self::{name})"
+            etree.SubElement(transforms, ds_tag("Transform"), Algorithm=CanonicalizationMethod.CANONICAL_XML_1_1.value)
+
+        for profile in ("myinvois", "zatca"):
+            with self.subTest(profile=profile):
+                exclusions = ["ext:UBLExtensions", "cac:Signature"]
+                if profile == "zatca":
+                    exclusions.append("cac:AdditionalDocumentReference[cbc:ID='QR']")
+                # The invoice digest covers the retained data before the excluded blocks are inserted.
+                doc = etree.fromstring(
+                    f'<Invoice xmlns="{self._ubl}Invoice-2" '
+                    f'xmlns:sig="{self._ubl}CommonSignatureComponents-2" '
+                    f'xmlns:sac="{self._ubl}SignatureAggregateComponents-2" '
+                    f'xmlns:ext="{self._ubl}CommonExtensionComponents-2" xmlns:cac="{self._ubl}CommonAggregateComponents-2" '
+                    f'xmlns:cbc="{self._ubl}CommonBasicComponents-2"><cbc:ID>42</cbc:ID></Invoice>'
+                )
+                signed, cert = self._sign(doc, edit)
+                ext = signed.nsmap["ext"]
+                cac = signed.nsmap["cac"]
+                container = etree.Element(f"{{{ext}}}UBLExtensions")
+                signed.insert(0, container)
+                extension = etree.SubElement(container, f"{{{ext}}}UBLExtension")
+                content = etree.SubElement(extension, f"{{{ext}}}ExtensionContent")
+                signatures = etree.SubElement(
+                    content, f"{{{self._ubl}CommonSignatureComponents-2}}UBLDocumentSignatures"
+                )
+                info = etree.SubElement(
+                    signatures, f"{{{self._ubl}SignatureAggregateComponents-2}}SignatureInformation"
+                )
+                info.append(signed.find(ds_tag("Signature")))
+                etree.SubElement(signed, f"{{{cac}}}Signature").text = "unsigned"
+                if profile == "zatca":
+                    qr = etree.SubElement(signed, f"{{{cac}}}AdditionalDocumentReference")
+                    etree.SubElement(qr, f"{{{signed.nsmap['cbc']}}}ID").text = "QR"
+                verify = partial(
+                    XAdESVerifier().verify,
+                    x509_cert=cert,
+                    expect_config=replace(xades_example_cert, xpath_profile=profile),
+                )
+                payload = verify(signed)[0]
+                self.assertEqual(payload.signed_data, etree.tostring(doc, method="c14n"))
+                signed.find(f"{{{signed.nsmap['cbc']}}}ID").text = "43"
+                with self.assertRaises(InvalidDigest):
+                    verify(signed)
+
+
 if __name__ == "__main__":
     unittest.main()
