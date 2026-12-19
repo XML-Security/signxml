@@ -99,6 +99,7 @@ class XAdESVerifyResult(VerifyResult):
 
 
 class XAdESProcessor(XMLSignatureProcessor):
+    _signed_properties_type = "http://uri.etsi.org/01903#SignedProperties"
     schema_files: ClassVar[list[str]] = ["XAdES01903v141-202407.xsd", "XAdESv141.xsd", "XAdES01903v141-201506.xsd"]
     _schema_dir = os.path.normpath(os.path.join(os.path.dirname(__file__), "schemas"))
     # ETSI TS 119 312 V2.1.1, Table 16 omits the "eddsa-" prefix used by RFC 9231 section 2.3.12.
@@ -208,9 +209,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         )
         for dop_annotator in self.signed_data_object_properties_annotators:
             dop_annotator(signed_data_object_properties, sig_root=sig_root, signing_settings=signing_settings)
-        self._add_reference_to_signed_info(
-            sig_root, signed_properties, Type="http://uri.etsi.org/01903#SignedProperties"
-        )
+        self._add_reference_to_signed_info(sig_root, signed_properties, Type=self._signed_properties_type)
         self._add_reference_to_signed_info(sig_root, key_info)
 
     def _add_reference_to_signed_info(self, sig_root, node_to_reference, **attrs):
@@ -328,6 +327,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
 
     The signed properties must be embedded in the signature's **ds:Object**.
     Their **QualifyingProperties** container must target that signature by Id.
+    The reference to **SignedProperties** must have Type ``http://uri.etsi.org/01903#SignedProperties``.
     """
 
     expect_signature_policy: XAdESSignaturePolicy | None
@@ -450,6 +450,8 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         signature_id = signature.get("Id")
         if not signature_id or properties[0].getparent().get("Target") != f"#{signature_id}":
             raise InvalidInput("QualifyingProperties Target must reference the signature Id")
+        if reference.get("Type") != self._signed_properties_type:
+            raise InvalidInput(f"SignedProperties reference Type must be {self._signed_properties_type}")
 
     def _verify_signed_properties(self, verify_result):
         self._verify_signing_time(verify_result)
