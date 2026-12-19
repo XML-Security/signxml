@@ -1,2 +1,4 @@
 # Detached signatures cover the original bytes, including line endings.
 *.xml -text
+# Preserve the whitespace-only lines in the upstream signed fixture.
+xml-sec/filter2-subtract.xml whitespace=-blank-at-eol

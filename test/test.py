@@ -2576,7 +2576,7 @@ class TestXAdESInterop(unittest.TestCase):
     _xml_sec_fingerprint = "b77e6878076e42aeb916698199f27f2123c2561bced05f43ca1887405c30813d"
     _bsi_fingerprint = "c9152159e3b6bc39a2263a24c840a72615747018b86787fe847b988b5de92321"
 
-    def _verify(self, path, fingerprint, *, documents=None, policy=None):
+    def _fixture(self, path, fingerprint):
         data = (self._fixtures / path).read_bytes()
         root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
         cert_text = root.find(".//ds:KeyInfo/ds:X509Data/ds:X509Certificate", namespaces).text
@@ -2586,6 +2586,10 @@ class TestXAdESInterop(unittest.TestCase):
             expect_references=2,
             verification_time=get_cert_midpoint_verification_time(cert_text),
         )
+        return data, cert, config
+
+    def _verify(self, path, fingerprint, *, documents=None, policy=None):
+        data, cert, config = self._fixture(path, fingerprint)
         payload, properties = XAdESVerifier().verify(
             data,
             x509_cert=cert,
@@ -2596,6 +2600,31 @@ class TestXAdESInterop(unittest.TestCase):
         self.assertIsInstance(properties, XAdESVerifyResult)
         self.assertEqual(properties.signed_xml.tag, f"{{{namespaces.xades}}}SignedProperties")
         return payload, properties.signed_properties
+
+    def test_xpath_signature_exclusions(self):
+        # Fedict/fts-sign-validation@fb82d33640d87cb2a190f7599b7d2dbdf0ebd529, test_suite/data/signed_documents/ (MIT)
+        fedict_fingerprint = "dbc79be862d2af2f55825f86baf0ae5a027f93d04c4efb4888e2690b81df2515"
+        # structured-world/xml-sec@63e2ff6c69f1db0252056edb031307c9a2734c2e, interop/xades/fixtures/ (Apache-2.0)
+        for path, fingerprint, field, expected in (
+            ("fedict/Signed_ok.xml", fedict_fingerprint, "mesg", "Hello World"),
+            ("xml-sec/filter2-subtract.xml", self._xml_sec_fingerprint, "Box/Data", "Synthetic invoice 123"),
+        ):
+            with self.subTest(path=path):
+                data, cert, config = self._fixture(path, fingerprint)
+                verifier = XAdESVerifier()
+                with self.assertRaisesRegex(InvalidInput, "Unsupported transform algorithm"):
+                    verifier.verify(data, x509_cert=cert, expect_config=config)
+
+                config = replace(config, allow_xpath_signature_exclusion=True)
+                payload, properties = verifier.verify(data, x509_cert=cert, expect_config=config)
+                self.assertIsInstance(properties, XAdESVerifyResult)
+                self.assertEqual(payload.signed_xml.findtext(field), expected)
+                self.assertIsNone(payload.signed_xml.find(".//ds:Signature", namespaces))
+
+                with self.assertRaises(InvalidDigest):
+                    verifier.verify(
+                        data.replace(expected.encode(), b"changed", 1), x509_cert=cert, expect_config=config
+                    )
 
     def test_bsi_rsa_pss(self):
         verify = partial(self._verify, fingerprint=self._bsi_fingerprint)
