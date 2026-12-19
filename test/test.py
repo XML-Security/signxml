@@ -504,10 +504,8 @@ class TestVerifyXML(unittest.TestCase, LoadExampleKeys):
 
 
 class TestDSASignatureEncoding(unittest.TestCase):
-    def test_dsa_sha256_matches_phaos_signature_width(self):
-        # Phaos XML Toolkit supplies a signed document and its private key.
-        # Use its wire format as an independent oracle: our verifier also accepts
-        # oversized, zero-padded components, so a round trip alone misses this bug.
+    def test_legacy_dsa_key_is_verification_only(self):
+        # Phaos XML Toolkit supplies a DSA-SHA1 signature and its 1024-bit key.
         fixture_dir = os.path.join(interop_dir, "phaos-xmldsig-three")
         root = etree.parse(os.path.join(fixture_dir, "signature-dsa-enveloped.xml")).getroot()
         with open(os.path.join(fixture_dir, "certs", "enc-dsa-key.der"), "rb") as fh:
@@ -519,39 +517,41 @@ class TestDSASignatureEncoding(unittest.TestCase):
         verification_time = datetime(2005, 1, 1, tzinfo=timezone.utc)
         XMLVerifier().verify(root, x509_cert=cert, expect_config=replace(sha1_ok, verification_time=verification_time))
 
-        # The same DSA key gives the same component width with SHA-256 as the historical SHA-1 signature.
-        root.remove(root.find("ds:Signature", namespaces))
-        signed = XMLSigner(
-            signature_algorithm=SignatureMethod.DSA_SHA256,
-            c14n_algorithm=CanonicalizationMethod.CANONICAL_XML_1_0,
-        ).sign(root, key=key, cert=cert)
-        signature = b64decode(signed.find(".//ds:SignatureValue", namespaces).text)
-        self.assertEqual(len(signature), len(fixture_signature))
-        config = SignatureConfiguration(verification_time=verification_time)
-        XMLVerifier().verify(signed, x509_cert=cert, expect_config=config)
+        callback = Mock()
+        external = ExternalSigningKey(public_key=key.public_key(), signer=callback)
+        signer = XMLSigner(signature_algorithm=SignatureMethod.DSA_SHA256)
+        for signing_key in (key, external):
+            with self.subTest(key_type=type(signing_key)), self.assertRaisesRegex(InvalidInput, "DSA-SHA256"):
+                signer.sign(etree.Element("Test"), key=signing_key)
+        with self.assertRaisesRegex(InvalidInput, "DSA-SHA256"):
+            external.sign(SigningRequest(b"SignedInfo", SignatureMethod.DSA_SHA256))
+        callback.assert_not_called()
 
     def test_dsa_sha256_signature_width(self):
-        key = dsa.generate_private_key(key_size=2048)
-        self.assertEqual(key.public_key().public_numbers().parameter_numbers.q.bit_length(), 256)
-        signed = XMLSigner(signature_algorithm=SignatureMethod.DSA_SHA256).sign(
-            etree.fromstring(b"<root>DSA-SHA256</root>"), key=key
-        )
-        signature = b64decode(signed.find(".//ds:SignatureValue", namespaces).text)
-        # Two 32-byte components; the 2048-bit modulus must not determine their width.
-        self.assertEqual(len(signature), 64)
-        XMLVerifier().verify(signed, require_x509=False)
+        for size in (2048, 3072):
+            with self.subTest(size=size):
+                key = dsa.generate_private_key(key_size=size)
+                self.assertEqual(key.parameters().parameter_numbers().q.bit_length(), 256)
+                signed = XMLSigner(signature_algorithm=SignatureMethod.DSA_SHA256).sign(
+                    etree.fromstring(b"<root>DSA-SHA256</root>"), key=key
+                )
+                signature = b64decode(signed.find(".//ds:SignatureValue", namespaces).text)
+                # The two components are each the width of q, regardless of the size of p.
+                self.assertEqual(len(signature), 64)
+                XMLVerifier().verify(signed, require_x509=False)
 
 
 class TestSignXML(unittest.TestCase, LoadExampleKeys):
-    def setUp(self):
-        self.example_xml_files = (
+    @classmethod
+    def setUpClass(cls):
+        cls.example_xml_files = (
             os.path.join(os.path.dirname(__file__), "example.xml"),
             os.path.join(os.path.dirname(__file__), "example2.xml"),
         )
-        self.keys = {
+        cls.keys = {
             "hmac": b"secret",
             "rsa": rsa.generate_private_key(public_exponent=65537, key_size=2048),
-            "dsa": dsa.generate_private_key(key_size=1024),
+            "dsa": dsa.generate_private_key(key_size=2048),
             "ecdsa": ec.generate_private_key(curve=ec.SECP384R1()),
         }
 
