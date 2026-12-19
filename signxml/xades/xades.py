@@ -120,11 +120,14 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     """
 
     use_deprecated_legacy_signing_certificate: bool = False
-    legacy_signing_certificate_digest_algorithm: DigestAlgorithm = DigestAlgorithm.SHA1
+    legacy_signing_certificate_digest_algorithm: DigestAlgorithm = DigestAlgorithm.SHA256
     """
     Digest algorithm for certificates in **SigningCertificate** when
-    ``use_deprecated_legacy_signing_certificate`` is enabled. Defaults to SHA-1 for compatibility
-    with legacy profiles. This setting leaves reference and **SigningCertificateV2** digests unchanged.
+    ``use_deprecated_legacy_signing_certificate`` is enabled. Defaults to SHA-256.
+    This setting leaves reference and **SigningCertificateV2** digests unchanged.
+
+    SHA-1 is insecure for digital signatures. Use ``DigestAlgorithm.SHA1`` only for compatibility
+    with legacy profiles that require it. See `SHA1 deprecation`_.
     """
 
     def __init__(
@@ -226,7 +229,6 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         signing_time.text = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
     def add_signing_certificate(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
-        # Emit either legacy SigningCertificate (SHA1 by default + IssuerSerial) or SigningCertificateV2
         cert_tag = "SigningCertificate" if self.use_deprecated_legacy_signing_certificate else "SigningCertificateV2"
         signing_cert = SubElement(signed_signature_properties, xades_tag(cert_tag), nsmap=self.namespaces)
         assert signing_settings.cert_chain is not None
