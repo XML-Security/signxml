@@ -2227,6 +2227,14 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
                     self.assertEqual(payload.signed_xml.tag, "Doc")
                     self.assertIsInstance(props, XAdESVerifyResult)
 
+    def test_qualifying_properties_require_signature_id(self):
+        cert, key = self.load_example_keys()
+        signed = XAdESSigner().sign(etree.Element("Doc"), key=key, cert=cert)
+        signature = signed.find("ds:Signature", namespaces)
+        del signature.attrib["Id"]
+        with self.assertRaisesRegex(InvalidInput, "QualifyingProperties Target"):
+            XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert, validate_schema=False)
+
     def test_xades_requires_x509(self):
         cert, key = self.load_example_keys()
         signed = XAdESSigner().sign(etree.Element("Doc"), key=key, cert=cert)
@@ -2428,6 +2436,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
             "cert-v2-wrong-digest": InvalidDigest,
             "wrong-sign-cert-digest": InvalidDigest,
             "sigPolStore-noDigest": InvalidInput,
+            "xades-extended-xl.xml": InvalidInput,  # Target="#Signature" differs from Id="signature".
         }
         for sig_file in glob(os.path.join(os.path.dirname(__file__), "xades", "*.xml")):
             print("Verifying", sig_file)
@@ -2547,9 +2556,8 @@ class TestXAdESInterop(unittest.TestCase):
                     verifier.validate_schema(signature)
                 node.remove(invalid)
 
-    @unittest.expectedFailure
     def test_xml_sec_wrong_target(self):
-        with self.assertRaises(InvalidInput):
+        with self.assertRaisesRegex(InvalidInput, "QualifyingProperties Target"):
             self._verify("xml-sec/wrong-target.xml", self._xml_sec_fingerprint)
 
     @unittest.expectedFailure
