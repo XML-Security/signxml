@@ -325,9 +325,6 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
 class XAdESVerifier(XAdESProcessor, XMLVerifier):
     """
     Create a new XAdES Signature Verifier object, which can be used to verify multiple pieces of data.
-
-    The signed properties must be embedded in the signature's **ds:Object**.
-    Their **QualifyingProperties** container must target that signature by Id.
     """
 
     expect_signature_policy: XAdESSignaturePolicy | None
