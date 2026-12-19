@@ -124,8 +124,10 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     """
     Digest algorithm for certificates in **SigningCertificate** when
     ``use_deprecated_legacy_signing_certificate`` is enabled. Defaults to SHA-256.
-    Set this to ``DigestAlgorithm.SHA1`` only if your legacy profile requires SHA-1.
     This setting leaves reference and **SigningCertificateV2** digests unchanged.
+
+    SHA-1 is insecure for digital signatures. Use ``DigestAlgorithm.SHA1`` only for compatibility
+    with legacy profiles that require it. See `SHA1 deprecation`_.
     """
 
     def __init__(
