@@ -28,7 +28,7 @@ classifiers = [
 ]
 dependencies = [
     "lxml >= 5.2.1, < 7",  # Ubuntu 24.04 LTS
-    "cryptography >= 45",  # Required to support Extension Policy
+    "cryptography >= 47",  # ML-DSA
     "certifi >= 2023.11.17",  # Ubuntu 24.04 LTS
     # "tsp-client >= 0.1.3",
 ]

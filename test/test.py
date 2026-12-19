@@ -22,7 +22,7 @@ from xml.etree import ElementTree as stdlibElementTree
 import cryptography.exceptions
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, padding, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, mldsa, padding, rsa, utils
 from lxml import etree
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -76,11 +76,6 @@ def _eddsa_test_keys():
 
 
 def _mldsa_test_keys():
-    try:
-        from cryptography.hazmat.primitives.asymmetric import mldsa
-    except ImportError:
-        return {}
-
     return _generate_test_keys(
         (SignatureMethod.ML_DSA_44, mldsa.MLDSA44PrivateKey),
         (SignatureMethod.ML_DSA_65, mldsa.MLDSA65PrivateKey),
@@ -1877,8 +1872,6 @@ class TestMLDSA(unittest.TestCase):
         hasattr(x509.oid.PublicKeyAlgorithmOID, "ML_DSA_44"), "ML-DSA certificates require cryptography 49"
     )
     def test_certificate(self):
-        from cryptography.hazmat.primitives.asymmetric import mldsa
-
         cert = _self_signed_certificate(self.key)
         signer = XMLSigner(signature_algorithm=self.algorithm)
         for add_key in (False, True):

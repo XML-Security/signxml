@@ -10,6 +10,7 @@ from unittest.mock import Mock
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import mldsa
 from lxml import etree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -59,10 +60,8 @@ class TestModernInterop(unittest.TestCase):
 
     def test_xmlsec_ml_dsa(self):
         try:
-            from cryptography.hazmat.primitives.asymmetric import mldsa
-
             mldsa.MLDSA44PrivateKey.generate()
-        except (ImportError, UnsupportedAlgorithm):
+        except UnsupportedAlgorithm:
             self.skipTest("ML-DSA is unavailable in this cryptography build")
 
         for method, context in (
