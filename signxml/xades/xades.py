@@ -218,10 +218,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         signing_time.text = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
     def add_signing_certificate(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
-        # Emit both legacy SigningCertificate (SHA1 + IssuerSerial) and SigningCertificateV2
-        signing_cert_v2 = SubElement(
-            signed_signature_properties, xades_tag("SigningCertificateV2"), nsmap=self.namespaces
-        )
+        # Emit either legacy SigningCertificate (SHA1 + IssuerSerial) or SigningCertificateV2
+        cert_tag = "SigningCertificate" if self.use_deprecated_legacy_signing_certificate else "SigningCertificateV2"
+        signing_cert = SubElement(signed_signature_properties, xades_tag(cert_tag), nsmap=self.namespaces)
         assert signing_settings.cert_chain is not None
         for cert in signing_settings.cert_chain:
             if isinstance(cert, x509.Certificate):
@@ -229,15 +228,10 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             else:
                 loaded_cert = x509.load_pem_x509_certificate(add_pem_header(cert))
             der_encoded_cert = loaded_cert.public_bytes(Encoding.DER)
-            cert_digest_bytes = self._get_digest(der_encoded_cert, algorithm=self.digest_alg)
 
             # Legacy SigningCertificate
             if self.use_deprecated_legacy_signing_certificate:
                 cert_digest_sha1_bytes = self._get_digest(der_encoded_cert, algorithm=DigestAlgorithm.SHA1)
-                signing_cert = SubElement(
-                    signed_signature_properties, xades_tag("SigningCertificate"), nsmap=self.namespaces
-                )
-
                 cert_node_legacy = SubElement(signing_cert, xades_tag("Cert"), nsmap=self.namespaces)
                 cert_digest = SubElement(cert_node_legacy, xades_tag("CertDigest"), nsmap=self.namespaces)
                 SubElement(
@@ -259,9 +253,11 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
                 )
                 serial_number = SubElement(issuer_serial, ds_tag("X509SerialNumber"), nsmap=self.namespaces)
                 serial_number.text = str(loaded_cert.serial_number)
+                continue
 
             # SigningCertificateV2 (current default)
-            cert_node = SubElement(signing_cert_v2, xades_tag("Cert"), nsmap=self.namespaces)
+            cert_digest_bytes = self._get_digest(der_encoded_cert, algorithm=self.digest_alg)
+            cert_node = SubElement(signing_cert, xades_tag("Cert"), nsmap=self.namespaces)
             cert_digest = SubElement(cert_node, xades_tag("CertDigest"), nsmap=self.namespaces)
             SubElement(cert_digest, ds_tag("DigestMethod"), nsmap=self.namespaces, Algorithm=self.digest_alg.value)
             digest_value_node = SubElement(cert_digest, ds_tag("DigestValue"), nsmap=self.namespaces)
