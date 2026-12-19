@@ -113,11 +113,6 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     Create a new XAdES Signature Signer object, which can be used to hold configuration information and sign multiple
     pieces of data. This is a subclass of :class:`signxml.XMLSigner`; all of its configuration semantics are supported.
 
-    For Ed25519 and Ed448, the :class:`signxml.SignatureMethod` members use the RFC 9231 URIs.
-    To emit the shorter identifiers in ETSI TS 119 312 V2.1.1, Table 16, pass
-    ``http://www.w3.org/2021/04/xmldsig-more#ed25519`` or ``http://www.w3.org/2021/04/xmldsig-more#ed448``
-    as ``signature_algorithm``.
-
     :param signature_policy:
         If you need your XAdES signature to carry the **SignaturePolicyIdentifier** element, use this parameter to pass
         a :class:`XAdESSignaturePolicy` object carrying strings and the digest method identifier for the element.
@@ -330,9 +325,6 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
 class XAdESVerifier(XAdESProcessor, XMLVerifier):
     """
     Create a new XAdES Signature Verifier object, which can be used to verify multiple pieces of data.
-
-    Both ETSI and RFC 9231 EdDSA identifiers use the same ``signature_methods`` settings,
-    ``SignatureMethod.EDDSA_ED25519`` and ``SignatureMethod.EDDSA_ED448``.
     """
 
     expect_signature_policy: XAdESSignaturePolicy | None
