@@ -2145,25 +2145,31 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         entries = signing_certificate.findall("xades:Cert", namespaces)
         self.assertEqual(len(entries), 2)
         for entry, pem in zip(entries, [cert, ca_cert]):
-            method = entry.find("xades:CertDigest/ds:DigestMethod", namespaces)
-            self.assertEqual(method.get("Algorithm"), DigestAlgorithm.SHA1.value)
+            certificate = x509.load_pem_x509_certificate(pem)
+            digest = entry.find("xades:CertDigest", namespaces)
+            self.assertEqual(digest.find("ds:DigestMethod", namespaces).get("Algorithm"), DigestAlgorithm.SHA256.value)
+            value = b64decode(digest.findtext("ds:DigestValue", namespaces=namespaces))
+            self.assertEqual(value, certificate.fingerprint(hashes.SHA256()))
             serial = entry.findtext("xades:IssuerSerial/ds:X509SerialNumber", namespaces=namespaces)
-            self.assertEqual(serial, str(x509.load_pem_x509_certificate(pem).serial_number))
-        XAdESVerifier().verify(etree.tostring(signed), x509_cert=cert, expect_config=xades_sha1_ok_example_cert)
+            self.assertEqual(serial, str(certificate.serial_number))
+        config = XAdESSignatureConfiguration(verification_time=example_cert_verification_time)
+        XAdESVerifier().verify(etree.tostring(signed), x509_cert=cert, expect_config=config)
 
     def test_legacy_signing_certificate_digest_algorithm(self):
         cert, key = self.load_example_keys()
         signer = XAdESSigner()
         signer.use_deprecated_legacy_signing_certificate = True
-        signer.legacy_signing_certificate_digest_algorithm = DigestAlgorithm.SHA512
-        signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
-        digest = signed.find(".//xades:SigningCertificate/xades:Cert/xades:CertDigest", namespaces)
-        self.assertEqual(digest.find("ds:DigestMethod", namespaces).get("Algorithm"), DigestAlgorithm.SHA512.value)
-        expected = x509.load_pem_x509_certificate(cert).fingerprint(hashes.SHA512())
-        self.assertEqual(b64decode(digest.findtext("ds:DigestValue", namespaces=namespaces)), expected)
-        for method in signed.findall(".//ds:Reference/ds:DigestMethod", namespaces):
-            self.assertEqual(method.get("Algorithm"), DigestAlgorithm.SHA256.value)
-        XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_sha1_ok_example_cert)
+        for algorithm, hash_alg in ((DigestAlgorithm.SHA1, hashes.SHA1()), (DigestAlgorithm.SHA512, hashes.SHA512())):
+            with self.subTest(algorithm=algorithm):
+                signer.legacy_signing_certificate_digest_algorithm = algorithm
+                signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
+                digest = signed.find(".//xades:SigningCertificate/xades:Cert/xades:CertDigest", namespaces)
+                self.assertEqual(digest.find("ds:DigestMethod", namespaces).get("Algorithm"), algorithm.value)
+                expected = x509.load_pem_x509_certificate(cert).fingerprint(hash_alg)
+                self.assertEqual(b64decode(digest.findtext("ds:DigestValue", namespaces=namespaces)), expected)
+                for method in signed.findall(".//ds:Reference/ds:DigestMethod", namespaces):
+                    self.assertEqual(method.get("Algorithm"), DigestAlgorithm.SHA256.value)
+                XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_sha1_ok_example_cert)
 
     def test_legacy_issuer_names(self):
         signer = XAdESSigner()
