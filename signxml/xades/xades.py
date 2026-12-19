@@ -1,4 +1,6 @@
-"""XAdES signatures require X.509 certificates.
+"""
+Signature and digest algorithms supported by XAdES are described in ETSI TS 119 312.
+XAdES signatures require X.509 certificates.
 
 ETSI EN 319 132-1 V1.3.1, clause 6.2.1, recommends the suites in ETSI TS 119 312.
 Table A.2 of TS 119 312 V2.1.1 distinguishes issuers from verifiers. Issuers must
