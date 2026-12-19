@@ -2235,6 +2235,19 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         with self.assertRaisesRegex(InvalidInput, "QualifyingProperties Target"):
             XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert, validate_schema=False)
 
+    def test_signed_properties_type_belongs_to_its_reference(self):
+        def swap_types(sig_root, signing_settings):
+            payload, properties, _ = sig_root.findall("ds:SignedInfo/ds:Reference", namespaces)
+            payload.set("Type", properties.get("Type"))
+            properties.set("Type", "urn:example:payload")
+
+        cert, key = self.load_example_keys()
+        signer = XAdESSigner()
+        signer.signature_annotators.append(swap_types)
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
+        with self.assertRaisesRegex(InvalidInput, "SignedProperties reference Type"):
+            XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert, validate_schema=False)
+
     def test_xades_requires_x509(self):
         cert, key = self.load_example_keys()
         signed = XAdESSigner().sign(etree.Element("Doc"), key=key, cert=cert)
@@ -2560,9 +2573,8 @@ class TestXAdESInterop(unittest.TestCase):
         with self.assertRaisesRegex(InvalidInput, "QualifyingProperties Target"):
             self._verify("xml-sec/wrong-target.xml", self._xml_sec_fingerprint)
 
-    @unittest.expectedFailure
     def test_xml_sec_missing_signed_properties_type(self):
-        with self.assertRaises(InvalidInput):
+        with self.assertRaisesRegex(InvalidInput, "SignedProperties reference Type"):
             self._verify("xml-sec/untyped-signed-properties.xml", self._xml_sec_fingerprint)
 
     def test_xroad_detached_policy(self):
