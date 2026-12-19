@@ -118,6 +118,12 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     """
 
     use_deprecated_legacy_signing_certificate: bool = False
+    legacy_signing_certificate_digest_algorithm: DigestAlgorithm = DigestAlgorithm.SHA1
+    """
+    Digest algorithm for certificates in **SigningCertificate** when
+    ``use_deprecated_legacy_signing_certificate`` is enabled. Defaults to SHA-1 for compatibility
+    with legacy profiles. This setting leaves reference and **SigningCertificateV2** digests unchanged.
+    """
 
     def __init__(
         self,
@@ -218,7 +224,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         signing_time.text = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
     def add_signing_certificate(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
-        # Emit either legacy SigningCertificate (SHA1 + IssuerSerial) or SigningCertificateV2
+        # Emit either legacy SigningCertificate (SHA1 by default + IssuerSerial) or SigningCertificateV2
         cert_tag = "SigningCertificate" if self.use_deprecated_legacy_signing_certificate else "SigningCertificateV2"
         signing_cert = SubElement(signed_signature_properties, xades_tag(cert_tag), nsmap=self.namespaces)
         assert signing_settings.cert_chain is not None
@@ -231,14 +237,15 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
 
             # Legacy SigningCertificate
             if self.use_deprecated_legacy_signing_certificate:
-                cert_digest_sha1_bytes = self._get_digest(der_encoded_cert, algorithm=DigestAlgorithm.SHA1)
+                cert_digest_algorithm = DigestAlgorithm(self.legacy_signing_certificate_digest_algorithm)
+                cert_digest_bytes = self._get_digest(der_encoded_cert, algorithm=cert_digest_algorithm)
                 cert_node_legacy = SubElement(signing_cert, xades_tag("Cert"), nsmap=self.namespaces)
                 cert_digest = SubElement(cert_node_legacy, xades_tag("CertDigest"), nsmap=self.namespaces)
                 SubElement(
-                    cert_digest, ds_tag("DigestMethod"), nsmap=self.namespaces, Algorithm=DigestAlgorithm.SHA1.value
+                    cert_digest, ds_tag("DigestMethod"), nsmap=self.namespaces, Algorithm=cert_digest_algorithm.value
                 )
                 digest_value_node = SubElement(cert_digest, ds_tag("DigestValue"), nsmap=self.namespaces)
-                digest_value_node.text = b64encode(cert_digest_sha1_bytes).decode()
+                digest_value_node.text = b64encode(cert_digest_bytes).decode()
                 issuer_serial = SubElement(cert_node_legacy, xades_tag("IssuerSerial"), nsmap=self.namespaces)
                 issuer_name = SubElement(issuer_serial, ds_tag("X509IssuerName"), nsmap=self.namespaces)
                 # Format each RDN separately to keep the root-to-leaf order required by CAOC (#281).
