@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Union
 
-from cryptography.hazmat.primitives.asymmetric import ed448, ed25519, mldsa, rsa
+from cryptography.hazmat.primitives.asymmetric import dsa, ed448, ed25519, mldsa, rsa
 
 from .algorithms import SignatureMethod
 from .exceptions import InvalidInput
@@ -45,6 +45,11 @@ def _check_signing_key(key: object) -> None:
     # Apply the XML Signature 1.1 section 6.4.2 minimum to both RSA padding schemes.
     if isinstance(key, (rsa.RSAPrivateKey, rsa.RSAPublicKey)) and key.key_size < 2048:
         raise InvalidInput("RSA signing keys must be at least 2048 bits")
+    if isinstance(key, (dsa.DSAPrivateKey, dsa.DSAPublicKey)):
+        # XML Signature 1.1 section 6.4.1 defines two (L, N) pairs for DSA-SHA256.
+        params = key.parameters().parameter_numbers()
+        if (params.p.bit_length(), params.q.bit_length()) not in ((2048, 256), (3072, 256)):
+            raise InvalidInput("DSA-SHA256 requires a 2048- or 3072-bit p and a 256-bit q")
 
 
 def _validate_signature_context(signature_algorithm: SignatureMethod, context: bytes) -> None:
