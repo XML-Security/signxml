@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.hashes import Hash
 from lxml import etree
 
-from .algorithms import CanonicalizationMethod, DigestAlgorithm, digest_algorithm_implementations
+from .algorithms import CanonicalizationMethod, DigestAlgorithm, SignatureMethod, digest_algorithm_implementations
 from .exceptions import InvalidInput
 from .util import namespaces
 
@@ -76,6 +76,7 @@ class XMLProcessor:
 
 class XMLSignatureProcessor(XMLProcessor):
     schema_files: ClassVar[list[str]] = ["xmldsig1-schema.xsd"]
+    _signature_method_aliases: ClassVar[dict[str, SignatureMethod]] = {}
 
     # See https://tools.ietf.org/html/rfc5656
     # ec.SECT* curves have been de-registered due to CVE-2026-26007

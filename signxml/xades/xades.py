@@ -1,22 +1,16 @@
-"""
-Signature and digest algorithms supported by XAdES are described in ETSI TS 119 312.
-Digest algorithms:
-- SHA-224 FIPS Publication 180-4
-- SHA-256 FIPS Publication 180-4
-- SHA-384 FIPS Publication 180-4
-- SHA-512 FIPS Publication 180-4
-- SHA-512/256 FIPS Publication 180-4
-- SHA3-256 FIPS Publication 202
-- SHA3-384 FIPS Publication 202
-- SHA3-512 FIPS Publication 202
-Signature algorithms:
-- RSA-PKCS#1v1_5 IETF RFC 3447
-- RSA-PSS IETF RFC 3447
-- DSA (FF-DLOG DSA) FIPS Publication 186-4 [2], ISO/IEC 14888-3
-- EC-DSA (EC-DLOG EC-DSA) FIPS Publication 186-4
-- EC-SDSA-opt (EC-DLOG EC-Schnorr) ISO/IEC 14888-3
-We do not yet support all of them here (issue 206 tracks the implementation of RFC 6931 identifiers required for that).
-XAdES requires X.509 certificates. SHA-1 is available only for explicitly configured verification of old signatures.
+"""XAdES signatures require X.509 certificates.
+
+ETSI EN 319 132-1 V1.3.1, clause 6.2.1, recommends the suites in ETSI TS 119 312.
+Table A.2 of TS 119 312 V2.1.1 distinguishes issuers from verifiers. Issuers must
+support SHA-256. Verifiers must support SHA-256, SHA-384 and SHA-512. SignXML
+also supports the recommended SHA3-256, SHA3-384 and SHA3-512 digests.
+
+The required signature families for verification are RSA PKCS#1 v1.5, RSA-PSS,
+DSA, ECDSA, EdDSA, ML-DSA and SLH-DSA. SignXML supports all but SLH-DSA.
+ML-DSA needs a backend with ML-DSA certificate support. For RSA-PSS, use the
+fixed MGF1 methods. The parameterized RSA-PSS URI and the legacy EC-SDSA-opt
+scheme are unsupported. SHA-1 is limited to explicitly configured verification
+of old signatures.
 """
 
 from __future__ import annotations
@@ -37,6 +31,7 @@ from .. import SignatureConfiguration, VerifyResult, XMLSignatureProcessor, XMLS
 from ..algorithms import (
     CanonicalizationMethod,
     DigestAlgorithm,
+    SignatureMethod,
     _check_signing_algorithms,
     digest_algorithm_implementations,
 )
@@ -104,12 +99,22 @@ class XAdESVerifyResult(VerifyResult):
 class XAdESProcessor(XMLSignatureProcessor):
     schema_files: ClassVar[list[str]] = ["XAdESv141.xsd", "XAdES01903v141-201601.xsd", "XAdES01903v141-201506.xsd"]
     _schema_dir = os.path.normpath(os.path.join(os.path.dirname(__file__), "schemas"))
+    # ETSI TS 119 312 V2.1.1, Table 16 omits the "eddsa-" prefix used by RFC 9231 section 2.3.12.
+    _signature_method_aliases: ClassVar[dict[str, SignatureMethod]] = {
+        "http://www.w3.org/2021/04/xmldsig-more#ed25519": SignatureMethod.EDDSA_ED25519,
+        "http://www.w3.org/2021/04/xmldsig-more#ed448": SignatureMethod.EDDSA_ED448,
+    }
 
 
 class XAdESSigner(XAdESProcessor, XMLSigner):
     """
     Create a new XAdES Signature Signer object, which can be used to hold configuration information and sign multiple
     pieces of data. This is a subclass of :class:`signxml.XMLSigner`; all of its configuration semantics are supported.
+
+    For Ed25519 and Ed448, the :class:`signxml.SignatureMethod` members use the RFC 9231 URIs.
+    To emit the shorter identifiers in ETSI TS 119 312 V2.1.1, Table 16, pass
+    ``http://www.w3.org/2021/04/xmldsig-more#ed25519`` or ``http://www.w3.org/2021/04/xmldsig-more#ed448``
+    as ``signature_algorithm``.
 
     :param signature_policy:
         If you need your XAdES signature to carry the **SignaturePolicyIdentifier** element, use this parameter to pass
@@ -323,6 +328,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
 class XAdESVerifier(XAdESProcessor, XMLVerifier):
     """
     Create a new XAdES Signature Verifier object, which can be used to verify multiple pieces of data.
+
+    Both ETSI and RFC 9231 EdDSA identifiers use the same ``signature_methods`` settings,
+    ``SignatureMethod.EDDSA_ED25519`` and ``SignatureMethod.EDDSA_ED448``.
     """
 
     expect_signature_policy: XAdESSignaturePolicy | None
