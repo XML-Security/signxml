@@ -36,7 +36,7 @@ from lxml.etree import SubElement, _Element
 from .. import SignatureConfiguration, VerifyResult, XMLSignatureProcessor, XMLSigner, XMLVerifier
 from ..algorithms import CanonicalizationMethod, DigestAlgorithm, digest_algorithm_implementations
 from ..exceptions import InvalidDigest, InvalidInput
-from ..util import SigningSettings, add_pem_header, ds_tag, ensure_str, namespaces, xades_tag
+from ..util import SigningSettings, add_pem_header, ds_tag, namespaces, xades_tag
 
 if TYPE_CHECKING:
     from typing import Callable, Concatenate, ParamSpec
@@ -241,16 +241,8 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
                 digest_value_node.text = b64encode(cert_digest_sha1_bytes).decode()
                 issuer_serial = SubElement(cert_node_legacy, xades_tag("IssuerSerial"), nsmap=self.namespaces)
                 issuer_name = SubElement(issuer_serial, ds_tag("X509IssuerName"), nsmap=self.namespaces)
-                issuer_name.text = "C={C},O={O},OU={OU},CN={CN}".format(
-                    C=ensure_str(loaded_cert.issuer.get_attributes_for_oid(x509.oid.NameOID.COUNTRY_NAME)[0].value),
-                    O=ensure_str(
-                        loaded_cert.issuer.get_attributes_for_oid(x509.oid.NameOID.ORGANIZATION_NAME)[0].value
-                    ),
-                    OU=ensure_str(
-                        loaded_cert.issuer.get_attributes_for_oid(x509.oid.NameOID.ORGANIZATIONAL_UNIT_NAME)[0].value
-                    ),
-                    CN=ensure_str(loaded_cert.issuer.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)[0].value),
-                )
+                # Format each RDN separately to keep the root-to-leaf order required by CAOC (#281).
+                issuer_name.text = ",".join(rdn.rfc4514_string() for rdn in loaded_cert.issuer.rdns)
                 serial_number = SubElement(issuer_serial, ds_tag("X509SerialNumber"), nsmap=self.namespaces)
                 serial_number.text = str(loaded_cert.serial_number)
                 continue
