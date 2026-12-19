@@ -29,7 +29,7 @@ class SigningRequest:
     "The canonicalized SignedInfo bytes, ready for message-mode signing."
 
     signature_algorithm: SignatureMethod
-    "The XMLDSig signature method, including its hash and padding requirements. SHA-1 is forbidden."
+    "The XMLDSig signature method, including its hash and padding requirements."
 
     signature_context: bytes = b""
     "The ML-DSA context string, up to 255 bytes. The default is empty."
