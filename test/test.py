@@ -2740,16 +2740,16 @@ class TestXAdESXPath(unittest.TestCase, LoadExampleKeys):
         )
 
     def test_literal_exclusions(self):
-        for prefix in ("ds", "dsig"):
-            for algorithm, expression, operation in (
-                (self._xpath, f"not(ancestor-or-self::{prefix}:Signature)", None),
-                (self._filter2, f"/descendant::{prefix}:Signature", "subtract"),
-                (self._filter2, f"//{prefix}:Signature", "subtract"),
-            ):
-                with self.subTest(expression=expression):
-                    for c14n in (True, False):
-                        verify = self._sign_with_transform(algorithm, expression, operation, c14n=c14n)
-                        self.assertEqual(verify()[0].signed_data, b'<Doc><Item Id="part"></Item></Doc>')
+        for algorithm, expression, operation in (
+            (self._xpath, "not(ancestor-or-self::ds:Signature)", None),
+            (self._xpath, "not(ancestor-or-self::dsig:Signature)", None),
+            (self._filter2, "/descendant::ds:Signature", "subtract"),
+            (self._filter2, "//ds:Signature", "subtract"),
+        ):
+            for c14n in (True, False):
+                with self.subTest(expression=expression, c14n=c14n):
+                    verify = self._sign_with_transform(algorithm, expression, operation, c14n=c14n)
+                    self.assertEqual(verify()[0].signed_data, b'<Doc><Item Id="part"></Item></Doc>')
 
     def test_reject_other_expressions(self):
         for algorithm, expression, operation in (
@@ -2757,7 +2757,10 @@ class TestXAdESXPath(unittest.TestCase, LoadExampleKeys):
             (self._xpath, 'document("file:///outside.xml")', None),
             (self._xpath, "not(ancestor-or-self::ds:Amount)", None),
             (self._xpath, "not(ancestor-or-self::ds:Signature) ", None),
+            (self._xpath, "not(//ancestor-or-self::ds:Signature)", None),
             (self._xpath, "//ds:Signature", None),
+            (self._filter2, "/descendant::dsig:Signature", "subtract"),
+            (self._filter2, "//dsig:Signature", "subtract"),
             (self._filter2, "//ds:Signature", "union"),
             (self._filter2, "//ds:Signature", "intersect"),
             (self._filter2, "//ds:Signature", None),

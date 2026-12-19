@@ -53,9 +53,7 @@ _SIGNATURE_EXCLUSIONS = {
     (_XPATH, "not(ancestor-or-self::ds:Signature)"): "ds",
     (_XPATH, "not(ancestor-or-self::dsig:Signature)"): "dsig",
     (_FILTER2, "/descendant::ds:Signature"): "ds",
-    (_FILTER2, "/descendant::dsig:Signature"): "dsig",
     (_FILTER2, "//ds:Signature"): "ds",
-    (_FILTER2, "//dsig:Signature"): "dsig",
 }
 
 
@@ -86,10 +84,11 @@ class XAdESSignatureConfiguration(SignatureConfiguration):
     allow_xpath_signature_exclusion: bool = False
     """
     Allow fixed transforms that exclude all XML Signature elements from a whole-document reference.
-    Recognizes XPath 1.0 ``not(ancestor-or-self::ds:Signature)`` and Filter 2.0 subtraction of
-    ``/descendant::ds:Signature`` or ``//ds:Signature``, with ``ds`` or ``dsig`` bound to the XML
-    Signature namespace. No expression is evaluated. When enabled, only same-document references
-    are allowed. Use the returned ``signed_xml`` or ``signed_data`` to access the covered content.
+    XPath 1.0 accepts only ``not(ancestor-or-self::ds:Signature)`` or ``not(ancestor-or-self::dsig:Signature)``.
+    Filter 2.0 accepts only ``/descendant::ds:Signature`` or ``//ds:Signature`` with ``Filter="subtract"``.
+    The prefix must resolve to the XML Signature namespace. No expression is evaluated.
+    When enabled, only same-document references are allowed. Use the returned ``signed_xml`` or
+    ``signed_data`` to access the covered content.
     """
 
 
