@@ -430,6 +430,24 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         if b64decode(digest_value.text) != b64decode(expect_signature_policy.DigestValue):
             raise InvalidInput("Digest mismatch for signature policy hash")
 
+    def _verify_signed_properties_reference(self, result: VerifyResult, reference: _Element) -> None:
+        # EN 319 132-1 clauses 4.3.1 and 4.4.2. The verified subtree no longer has its
+        # parent, so match it to the container in the signature by its signed Id.
+        signature = result.signature_xml
+        properties = self._findall(signature, "ds:Object/xades:QualifyingProperties/xades:SignedProperties")
+        assert result.signed_xml is not None
+        properties_id = result.signed_xml.get("Id")
+        if (
+            not properties_id
+            or reference.get("URI") != f"#{properties_id}"
+            or len(properties) != 1
+            or properties[0].get("Id") != properties_id
+        ):
+            raise InvalidInput("Expected a reference to the SignedProperties in this signature")
+        signature_id = signature.get("Id")
+        if not signature_id or properties[0].getparent().get("Target") != f"#{signature_id}":
+            raise InvalidInput("QualifyingProperties Target must reference the signature Id")
+
     def _verify_signed_properties(self, verify_result):
         self._verify_signing_time(verify_result)
         self._verify_cert_digests(verify_result)
@@ -468,20 +486,24 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         verify_results = super().verify(data, expect_config=expect_config, **xml_verifier_args)
         if not isinstance(verify_results, list):
             raise InvalidInput("Expected to find multiple references in signature")
-        for i, verify_result in enumerate(verify_results):
-            if verify_result.signed_xml is None:
-                continue
-            if verify_result.signed_xml.tag == xades_tag("SignedProperties"):
-                verify_results[i] = XAdESVerifyResult(
-                    signed_data=verify_result.signed_data,
-                    signed_xml=verify_result.signed_xml,
-                    signature_xml=verify_result.signature_xml,
-                    signature_key=verify_result.signature_key,
-                    signed_properties=self._verify_signed_properties(verify_result),
-                )
-                break
-        else:
-            raise InvalidInput("Expected to find a xades:SignedProperties element")
+        indices = [
+            i
+            for i, result in enumerate(verify_results)
+            if result.signed_xml is not None and result.signed_xml.tag == xades_tag("SignedProperties")
+        ]
+        if len(indices) != 1:
+            raise InvalidInput("Expected one reference to xades:SignedProperties")
+        i = indices[0]
+        result = verify_results[i]
+        references = self._findall(result.signature_xml, "ds:SignedInfo/ds:Reference")
+        self._verify_signed_properties_reference(result, references[i])
+        verify_results[i] = XAdESVerifyResult(
+            signed_data=result.signed_data,
+            signed_xml=result.signed_xml,
+            signature_xml=result.signature_xml,
+            signature_key=result.signature_key,
+            signed_properties=self._verify_signed_properties(result),
+        )
 
         # TODO: assert all mandatory signed properties are set
         return verify_results
