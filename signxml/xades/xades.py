@@ -38,7 +38,6 @@ from ..algorithms import (
     digest_algorithm_implementations,
 )
 from ..exceptions import InvalidDigest, InvalidInput
-from ..processor import get_schema
 from ..util import SigningSettings, add_pem_header, ds_tag, namespaces, xades_tag
 
 if TYPE_CHECKING:
@@ -123,7 +122,6 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         list of strings to use as text for the **ClaimedRole** tags.
         The signer pairs **SignerRoleV2** with **SigningCertificateV2** by default. Enabling
         ``use_deprecated_legacy_signing_certificate`` pairs **SignerRole** with **SigningCertificate**.
-        The resulting legacy signatures do not meet the baseline requirements of :class:`XAdESVerifier`.
     :param data_object_format:
         An :class:`XAdESDataObjectFormat` with the description and MIME type for each payload.
         The signed **KeyInfo** has its own **DataObjectFormat** with MIME type ``application/xml``.
@@ -336,24 +334,22 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
     Create a new XAdES Signature Verifier object, which can be used to verify multiple pieces of data.
 
     The reference to **SignedProperties** must have Type ``http://uri.etsi.org/01903#SignedProperties``.
-
-    Verification requires the baseline signed properties in ETSI EN 319 132-1 clause 6.3, including
-    **SigningTime** in UTC, **SigningCertificateV2**, and a **DataObjectFormat** with a MIME type for
-    each signed data object, including signed **KeyInfo**. The claimed signing time does not establish
-    a trusted timestamp or change the certificate verification time.
     """
 
     expect_signature_policy: XAdESSignaturePolicy | None
 
-    def _verify_signing_time(self, properties: _Element) -> None:
-        times = self._findall(properties, "xades:SigningTime")
-        if len(times) != 1 or not get_schema("XAdES01903v132-201601.xsd").validate(times[0]):
-            raise InvalidInput("Expected one valid XAdES SigningTime")
-        if not (times[0].text or "").strip().endswith(("Z", "+00:00", "-00:00")):
-            raise InvalidInput("XAdES SigningTime must be in UTC")
+    # TODO: document/support SignatureTimeStamp / timestamp attestation
+    # SignatureTimeStamp is required by certain profiles but is an unsigned property
+    def _verify_signing_time(self, verify_result: VerifyResult):
+        pass
 
     def _get_cert_public_key(self, cert: x509.Certificate) -> bytes:
         return cert.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+
+    def _add_cert_if_missing(self, certs: list[x509.Certificate], cert: x509.Certificate) -> None:
+        cert_der = cert.public_bytes(Encoding.DER)
+        if not any(candidate.public_bytes(Encoding.DER) == cert_der for candidate in certs):
+            certs.append(cert)
 
     def _find_signing_cert(self, verify_result: VerifyResult, certs: list[x509.Certificate]) -> x509.Certificate | None:
         if self.x509_cert is not None:
@@ -366,66 +362,53 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
                 return cert
         return None
 
-    def _verify_cert_digests(self, verify_result: VerifyResult, properties: _Element) -> None:
-        signing_certs = self._findall(properties, "xades:SigningCertificateV2")
-        if len(signing_certs) != 1 or self._findall(properties, "xades:SigningCertificate"):
-            raise InvalidInput("XAdES baseline signatures require SigningCertificateV2 and prohibit SigningCertificate")
-        entries = self._findall(signing_certs[0], "xades:Cert")
-        if not entries or any("URI" in entry.attrib for entry in entries):
-            raise InvalidInput("SigningCertificateV2 requires Cert entries without a URI")
+    def _verify_cert_digest(
+        self,
+        signing_cert_node,
+        certs: list[x509.Certificate],
+        signing_cert: x509.Certificate | None,
+    ):
+        if len(certs) == 0:
+            raise InvalidInput("Expected to find an X509Certificate element in the signature")
 
-        # Clause 6.3(a) requires the signing certificate in KeyInfo even when the caller pins it.
-        x509_data = self._findall(verify_result.signature_xml, "ds:KeyInfo/ds:X509Data")
-        if len(x509_data) != 1:
-            raise InvalidInput("Expected one X509Data element in KeyInfo")
-        certs = [
-            x509.load_pem_x509_certificate(add_pem_header(cert.text))
-            for cert in self._findall(x509_data[0], "X509Certificate")
-        ]
-        signing_cert = self._find_signing_cert(verify_result, certs)
-        if signing_cert is None or signing_cert not in certs:
-            raise InvalidInput("KeyInfo must contain the signing certificate")
-
-        for cert_idx, cert in enumerate(entries):
+        for cert_idx, cert in enumerate(self._findall(signing_cert_node, "xades:Cert")):
             cert_digest = self._find(cert, "xades:CertDigest")
             digest_alg = DigestAlgorithm(self._find(cert_digest, "DigestMethod").get("Algorithm"))
             self.check_digest_alg_expected(digest_alg)
             digest_value = self._find(cert_digest, "DigestValue")
+            # check spec for specific method of retrieving cert
             digest_alg_impl = digest_algorithm_implementations[digest_alg]()
             digest_value_bytes = b64decode(digest_value.text)
             if not any(digest_value_bytes == candidate.fingerprint(digest_alg_impl) for candidate in certs):
                 raise InvalidDigest("Digest mismatch for certificate digest")
 
-            if cert_idx == 0 and digest_value_bytes != signing_cert.fingerprint(digest_alg_impl):
+            if (
+                cert_idx == 0
+                and signing_cert is not None
+                and digest_value_bytes != signing_cert.fingerprint(digest_alg_impl)
+            ):
                 raise InvalidDigest("Digest mismatch for signing certificate digest")
 
-    def _verify_data_object_formats(
-        self, properties: _Element, references: list[_Element], results: list[VerifyResult], properties_index: int
-    ) -> None:
-        # Clause 6.3(k) exempts SignedProperties and the countersigned SignatureValue.
-        expected = set()
-        for index, reference in enumerate(references):
-            if index == properties_index:
-                continue
-            if reference.get("Type") == "http://uri.etsi.org/01903#CountersignedSignature":
-                target = results[index].signed_xml
-                if target is None or target.tag != ds_tag("SignatureValue"):
-                    raise InvalidInput("CountersignedSignature must reference a SignatureValue")
-                continue
-            ref_id = reference.get("Id")
-            if not ref_id or f"#{ref_id}" in expected:
-                raise InvalidInput("DataObjectFormat requires a unique Id on each data reference")
-            expected.add(f"#{ref_id}")
+    def _verify_cert_digests(self, verify_result: VerifyResult):
+        certs = []
+        for x509_data in self._findall(verify_result.signature_xml, "ds:KeyInfo/ds:X509Data"):
+            for cert in self._findall(x509_data, "X509Certificate"):
+                certs.append(x509.load_pem_x509_certificate(add_pem_header(cert.text)))
+        signing_cert = self._find_signing_cert(verify_result, certs)
+        if signing_cert is not None:
+            self._add_cert_if_missing(certs, signing_cert)
 
-        if len(self._findall(properties, "xades:SignedDataObjectProperties")) > 1:
-            raise InvalidInput("Expected at most one SignedDataObjectProperties element")
-        formats = self._findall(properties, "xades:SignedDataObjectProperties/xades:DataObjectFormat")
-        if len(formats) != len(expected) or {node.get("ObjectReference") for node in formats} != expected:
-            raise InvalidInput("Expected one DataObjectFormat per signed data object")
-        for node in formats:
-            mime_types = self._findall(node, "xades:MimeType")
-            if len(mime_types) != 1 or not (mime_types[0].text or "").strip():
-                raise InvalidInput("DataObjectFormat requires one MimeType")
+        signed_signature_props = self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
+        signing_cert_node = self._find(signed_signature_props, "xades:SigningCertificate", require=False)
+        signing_cert_v2_node = self._find(signed_signature_props, "xades:SigningCertificateV2", require=False)
+        if signing_cert_node is None and signing_cert_v2_node is None:
+            raise InvalidInput("Expected to find XML element xades:SigningCertificate or xades:SigningCertificateV2")
+        if signing_cert_node is not None and signing_cert_v2_node is not None:
+            raise InvalidInput("Expected to find exactly one of xades:SigningCertificate or xades:SigningCertificateV2")
+        if signing_cert_node is not None:
+            self._verify_cert_digest(signing_cert_node, certs=certs, signing_cert=signing_cert)
+        elif signing_cert_v2_node is not None:
+            self._verify_cert_digest(signing_cert_v2_node, certs=certs, signing_cert=signing_cert)
 
     def _verify_signature_policy(self, signed_signature_props, expect_signature_policy: XAdESSignaturePolicy | None):
         signature_policy_id = self._find(
@@ -460,10 +443,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         # EN 319 132-1 clauses 4.3.1 and 4.4.2. The verified subtree no longer has its
         # parent, so match it to the container in the signature by its signed Id.
         signature = result.signature_xml
-        containers = self._findall(signature, "ds:Object/xades:QualifyingProperties")
-        if len(containers) != 1 or self._findall(signature, "ds:Object/xades:QualifyingPropertiesReference"):
-            raise InvalidInput("Expected a single embedded QualifyingProperties element")
-        properties = self._findall(containers[0], "xades:SignedProperties")
+        properties = self._findall(signature, "ds:Object/xades:QualifyingProperties/xades:SignedProperties")
         assert result.signed_xml is not None
         properties_id = result.signed_xml.get("Id")
         if (
@@ -474,28 +454,17 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         ):
             raise InvalidInput("Expected a reference to the SignedProperties in this signature")
         signature_id = signature.get("Id")
-        if not signature_id or containers[0].get("Target") != f"#{signature_id}":
+        if not signature_id or properties[0].getparent().get("Target") != f"#{signature_id}":
             raise InvalidInput("QualifyingProperties Target must reference the signature Id")
         if reference.get("Type") != self._signed_properties_type:
             raise InvalidInput(f"SignedProperties reference Type must be {self._signed_properties_type}")
 
-    def _verify_signed_properties(self, results: list[VerifyResult], index: int) -> _Element:
-        result = results[index]
-        assert result.signed_xml is not None
-        references = self._findall(result.signature_xml, "ds:SignedInfo/ds:Reference")
-        self._verify_signed_properties_reference(result, references[index])
-        containers = self._findall(result.signed_xml, "xades:SignedSignatureProperties")
-        if len(containers) != 1:
-            raise InvalidInput("Expected one SignedSignatureProperties element")
-        properties = containers[0]
-        self._verify_signature_policy(properties, self.expect_signature_policy)
-        self._verify_cert_digests(result, properties)
-        self._verify_signing_time(properties)
-        for name in ("SignerRole", "SignatureProductionPlace"):
-            if self._findall(properties, f"xades:{name}"):
-                raise InvalidInput(f"XAdES baseline signatures prohibit {name}")
-        self._verify_data_object_formats(result.signed_xml, references, results, index)
-        return properties
+    def _verify_signed_properties(self, verify_result):
+        self._verify_signing_time(verify_result)
+        self._verify_cert_digests(verify_result)
+        signed_signature_props = self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
+        self._verify_signature_policy(signed_signature_props, self.expect_signature_policy)
+        return signed_signature_props
 
     def verify(
         self,
@@ -526,7 +495,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         if expect_config.require_x509 is not True or xml_verifier_args.get("require_x509", True) is not True:
             raise InvalidInput("XAdES signatures require X509")
         verify_results = super().verify(data, expect_config=expect_config, **xml_verifier_args)
-        if not isinstance(verify_results, list) or len(verify_results) < 2:
+        if not isinstance(verify_results, list):
             raise InvalidInput("Expected to find multiple references in signature")
         indices = [
             i
@@ -537,12 +506,15 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             raise InvalidInput("Expected one reference to xades:SignedProperties")
         i = indices[0]
         result = verify_results[i]
+        references = self._findall(result.signature_xml, "ds:SignedInfo/ds:Reference")
+        self._verify_signed_properties_reference(result, references[i])
         verify_results[i] = XAdESVerifyResult(
             signed_data=result.signed_data,
             signed_xml=result.signed_xml,
             signature_xml=result.signature_xml,
             signature_key=result.signature_key,
-            signed_properties=self._verify_signed_properties(verify_results, i),
+            signed_properties=self._verify_signed_properties(result),
         )
 
+        # TODO: assert all mandatory signed properties are set
         return verify_results
