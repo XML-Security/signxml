@@ -168,6 +168,10 @@ the `ML-DSA <https://en.wikipedia.org/wiki/ML-DSA>`_ algorithm, for example:
     invoice = XMLVerifier().verify(signed_invoice, x509_cert=cert, expect_config=config).signed_xml
     assert invoice.tag == "Invoice"
 
+``signature_methods`` restricts only the XML signature. An ECDSA issuer can still sign an ML-DSA certificate.
+For an ML-DSA-only trust policy, pin the trusted signing certificate with ``x509_cert`` as above or separately
+require ML-DSA throughout the certificate chain.
+
 Signing with external private keys
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -10,6 +10,7 @@ from unittest.mock import Mock
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import mldsa
 from lxml import etree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -43,12 +44,24 @@ def _resolve_uri(uri, folder):
 
 
 class TestModernInterop(unittest.TestCase):
+    def test_xmlsec_eddsa(self):
+        # Unchanged XMLSec fixtures covered by interop-modern/Copyright.
+        # https://github.com/lsh123/xmlsec/tree/ca209d82429783d5120f71b90bdd1dac14cf0c7e/tests/aleksey-xmldsig-01
+        for method, name in ((SignatureMethod.EDDSA_ED25519, "ed25519"), (SignatureMethod.EDDSA_ED448, "ed448")):
+            with self.subTest(method=method):
+                path = _fixtures / "eddsa" / f"enveloping-sha256-eddsa-{name}-der-encoded-key-value.xml"
+                config = SignatureConfiguration(require_x509=False, signature_methods=frozenset({method}))
+                try:
+                    result = XMLVerifier().verify(path.read_bytes(), expect_config=config)
+                except UnsupportedAlgorithm:
+                    self.skipTest(f"{name} is unavailable in this cryptography build")
+                self.assertEqual(result.signed_xml.tag, f"{{{namespaces.ds}}}Object")
+                self.assertEqual(result.signed_xml.text, "some text")
+
     def test_xmlsec_ml_dsa(self):
         try:
-            from cryptography.hazmat.primitives.asymmetric import mldsa
-
             mldsa.MLDSA44PrivateKey.generate()
-        except (ImportError, UnsupportedAlgorithm):
+        except UnsupportedAlgorithm:
             self.skipTest("ML-DSA is unavailable in this cryptography build")
 
         for method, context in (

@@ -2,26 +2,33 @@
 `XAdES ("XML Advanced Electronic Signatures") <https://en.wikipedia.org/wiki/XAdES>`_ is a standard for attaching
 metadata to XML Signature objects. This standard is endorsed by the European Union as the implementation for its
 `eSignature <https://ec.europa.eu/digital-building-blocks/wikis/display/DIGITAL/eSignature+Overview>`_ regulations.
-While a `W3C publication from 2003 <https://www.w3.org/TR/XAdES/>`_ exists on the standard, that page is out of date
-and further development was undertaken by `ETSI <https://www.etsi.org>`_. ETSI's approach to standards document
-publication and versioning is best described as idiosyncratic, with many documents produced over time with confusing
-terminology and naming. Documents are only available as PDFs, and there is no apparent way to track all publications on
-a given standard. The most recent and straighforward description of the standard appears to be in the following two
-documents:
+ETSI defines the XAdES formats in two parts.
 
-* `ETSI EN 319 132-1 V1.1.1 (2016-04)
-  <https://www.etsi.org/deliver/etsi_en/319100_319199/31913201/01.01.01_60/en_31913201v010101p.pdf>`_,
+* `ETSI EN 319 132-1 V1.3.1 (2024-07)
+  <https://www.etsi.org/deliver/etsi_en/319100_319199/31913201/01.03.01_60/en_31913201v010301p.pdf>`_,
   "Part 1: Building blocks and XAdES baseline signatures"
 * `ETSI EN 319 132-2 V1.1.1 (2016-04)
   <https://www.etsi.org/deliver/etsi_en/319100_319199/31913202/01.01.01_60/en_31913202v010101p.pdf>`_,
   "Part 2: Extended XAdES signatures"
 
 XAdES metadata is attached to the XML Signature object as sub-elements under the ``ds:Signature/ds:Object`` path. The
-elements required by each XAdES "level" (profile) are summarized in section 6.3 of the first document above, on
-pages 50-56.
+elements required by each XAdES level are summarized in clause 6.3 of Part 1.
+
+Clause 6.2.1 of Part 1 recommends the cryptographic suites in
+`ETSI TS 119 312 V2.1.1, Table A.2
+<https://www.etsi.org/deliver/etsi_ts/119300_119399/119312/02.01.01_60/ts_119312v020101p.pdf#page=28>`_.
+SignXML supports RSA PKCS#1 v1.5, RSA-PSS with fixed MGF1 parameters, DSA, ECDSA, Ed25519, Ed448 [#eddsa]_
+and ML-DSA with X.509 certificates. ML-DSA certificates require a compatible backend and
+``cryptography`` 49 or later. SignXML does not yet support the required SLH-DSA verification
+or the recommended legacy EC-SDSA-opt verification.
 
 In SignXML, use :class:`signxml.xades.XAdESSigner` and :class:`signxml.xades.XAdESVerifier` to sign and verify XAdES
 signatures, respectively. See `XAdES Signatures <#xades-signatures>`_ for examples.
+
+.. [#eddsa] For Ed25519 and Ed448, :class:`signxml.SignatureMethod` uses the RFC 9231 URIs.
+   To emit the shorter URIs in ETSI TS 119 312 V2.1.1, Table 16, pass
+   ``http://www.w3.org/2021/04/xmldsig-more#ed25519`` or ``http://www.w3.org/2021/04/xmldsig-more#ed448``
+   as ``signature_algorithm`` to :class:`signxml.xades.XAdESSigner`.
 """
 
 from .xades import (
