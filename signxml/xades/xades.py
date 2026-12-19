@@ -62,6 +62,8 @@ def _with_parent_signature(
 class XAdESSignatureConfiguration(SignatureConfiguration):
     """
     A subclass of :class:`signxml.SignatureConfiguration`, with default overrides as described below.
+
+    XAdES verification also applies ``digest_algorithms`` to certificate and signature policy digests.
     """
 
     expect_references: int | bool = 3

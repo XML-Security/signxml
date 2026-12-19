@@ -78,8 +78,9 @@ class SignatureConfiguration:
 
     digest_algorithms: frozenset[DigestAlgorithm] = frozenset(DigestAlgorithm).difference(_sha1_algorithms)
     """
-    Set of acceptable digest algorithms for references and XAdES certificate and policy digests.
-    SHA-1 is disabled by default. Restrict this set to the algorithms your application expects.
+    Set of acceptable digest algorithms. Any signature or reference transform generated using an algorithm not listed
+    here will cause verification to fail. It is recommended that you restrict this set to only methods expected to be
+    used in signatures handled by your application.
     """
 
     ignore_ambiguous_key_info: bool = False
