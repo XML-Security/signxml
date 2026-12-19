@@ -287,6 +287,7 @@ XAdES signatures
 `XAdES ("XML Advanced Electronic Signatures") <https://en.wikipedia.org/wiki/XAdES>`_ is a standard for attaching
 metadata to XML Signature objects. This standard is endorsed by the European Union as the implementation for its
 `eSignature <https://ec.europa.eu/digital-building-blocks/wikis/display/DIGITAL/eSignature+Overview>`_ regulations.
+SignXML primarily targets the XAdES v1.3.2 namespace (``http://uri.etsi.org/01903/v1.3.2#``).
 
 SignXML supports signing and verifying documents using `XAdES <https://en.wikipedia.org/wiki/XAdES>`_ signatures:
 
@@ -322,6 +323,19 @@ SignXML supports signing and verifying documents using `XAdES <https://en.wikipe
     for verify_result in verify_results:
         if isinstance(verify_result, XAdESVerifyResult):
             verify_result.signed_properties  # use this to access parsed XAdES properties
+
+``XAdESVerifier`` expects three references by default. If your profile signs the document and ``SignedProperties``
+without a separate ``KeyInfo`` reference, set the expected count to two.
+
+.. code-block:: python
+
+    from signxml.xades import XAdESSignatureConfiguration
+
+    config = XAdESSignatureConfiguration(expect_references=2)
+    verify_results = verifier.verify(two_reference_doc, x509_cert=certificate, expect_config=config)
+
+Results follow the reference order in ``SignedInfo``, which varies by signer. Identify the signed XML payload
+by its expected element name and namespace.
 
 Authors
 -------
