@@ -18,6 +18,7 @@ from .algorithms import (
     DigestAlgorithm,
     SignatureConstructionMethod,
     SignatureMethod,
+    _check_signing_algorithms,
     digest_algorithm_implementations,
 )
 from .exceptions import InvalidInput
@@ -67,7 +68,7 @@ class SignatureReference:
 class XMLSigner(XMLSignatureProcessor):
     """
     Create a new XML Signature Signer object, which can be used to hold configuration information and sign multiple
-    pieces of data.
+    pieces of data. SHA-1 is forbidden for both signature and digest algorithms. See `SHA1 deprecation`_.
 
     :param method:
         ``signxml.methods.enveloped``, ``signxml.methods.enveloping``, or ``signxml.methods.detached``. See
@@ -145,9 +146,8 @@ class XMLSigner(XMLSignatureProcessor):
         return ds_tag(tag)
 
     def check_deprecated_methods(self):
-        if "SHA1" in self.sign_alg.name or "SHA1" in self.digest_alg.name:
-            msg = "SHA1-based algorithms are not supported in the default configuration because they are not secure"
-            raise InvalidInput(msg)
+        """Reject deprecated algorithms when initializing the signer."""
+        _check_signing_algorithms(self.sign_alg, self.digest_alg)
 
     def sign(
         self,
@@ -233,6 +233,8 @@ class XMLSigner(XMLSignatureProcessor):
         "ds" is the ``http://www.w3.org/2000/09/xmldsig#`` namespace). This element will
         be replaced by the generated signature, and excised when generating the digest.
         """
+        # Signer settings can change after construction.
+        _check_signing_algorithms(self.sign_alg, self.digest_alg)
         if id_attribute is not None:
             self.id_attributes = (id_attribute,)
 

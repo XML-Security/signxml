@@ -21,6 +21,7 @@ from .algorithms import (
     DigestAlgorithm,
     SignatureConstructionMethod,
     SignatureMethod,
+    _sha1_algorithms,
     digest_algorithm_implementations,
 )
 from .exceptions import InvalidCertificate, InvalidDigest, InvalidInput, InvalidSignature, SignXMLException
@@ -68,18 +69,17 @@ class SignatureConfiguration:
     If set to a non-integer, any number of references is accepted (otherwise a mismatch raises an error).
     """
 
-    signature_methods: frozenset[SignatureMethod] = frozenset(sm for sm in SignatureMethod if "SHA1" not in sm.name)
+    signature_methods: frozenset[SignatureMethod] = frozenset(SignatureMethod).difference(_sha1_algorithms)
     """
     Set of acceptable signature methods (signature algorithms). Any signature generated using an algorithm not listed
     here will fail verification. It is recommended that you restrict this set to only methods expected to be used in
     signatures handled by your application.
     """
 
-    digest_algorithms: frozenset[DigestAlgorithm] = frozenset(da for da in DigestAlgorithm if "SHA1" not in da.name)
+    digest_algorithms: frozenset[DigestAlgorithm] = frozenset(DigestAlgorithm).difference(_sha1_algorithms)
     """
-    Set of acceptable digest algorithms. Any signature or reference transform generated using an algorithm not listed
-    here will cause verification to fail. It is recommended that you restrict this set to only methods expected to be
-    used in signatures handled by your application.
+    Set of acceptable digest algorithms for references and XAdES certificate and policy digests.
+    SHA-1 is disabled by default. Restrict this set to the algorithms your application expects.
     """
 
     ignore_ambiguous_key_info: bool = False

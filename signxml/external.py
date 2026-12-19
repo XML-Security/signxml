@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric import dsa, ec, rsa
 from cryptography.hazmat.primitives.asymmetric.padding import MGF1, PSS, PKCS1v15
 
 from ._mldsa import _MLDSAPublicKey, _public_key_types, _validate_signature_context
-from .algorithms import SignatureMethod, digest_algorithm_implementations
+from .algorithms import SignatureMethod, _check_signing_algorithms, digest_algorithm_implementations
 from .exceptions import InvalidInput, InvalidSignature
 
 
@@ -29,12 +29,13 @@ class SigningRequest:
     "The canonicalized SignedInfo bytes, ready for message-mode signing."
 
     signature_algorithm: SignatureMethod
-    "The XMLDSig signature method, including its hash and padding requirements."
+    "The XMLDSig signature method, including its hash and padding requirements. SHA-1 is forbidden."
 
     signature_context: bytes = b""
     "The ML-DSA context string, up to 255 bytes. The default is empty."
 
     def __post_init__(self):
+        _check_signing_algorithms(self.signature_algorithm)
         _validate_signature_context(self.signature_algorithm, self.signature_context)
 
     @property
@@ -73,7 +74,7 @@ class ExternalSigningKey:
         return base64 or XML. SignXML converts DER signatures to XMLDSig's
         fixed-width format and base64-encodes the result.
 
-    RSA_* methods require PKCS#1 v1.5 padding. *_RSA_MGF1 methods require PSS,
+    ``RSA_*`` methods require PKCS#1 v1.5 padding. ``*_RSA_MGF1`` methods require PSS,
     MGF1 with the signature hash, and a salt of the hash's digest size.
     The callback must honor the requested method or raise an exception.
 
