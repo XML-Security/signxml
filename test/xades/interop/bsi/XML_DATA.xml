@@ -1,0 +1,18 @@
+﻿<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<bsi:technicalGuideline Id="root" xmlns:bsi="https://bsi.bund.de/TR-ESOR/testdata">
+		<bsi:title>BSI Technische Richtlinie 03125 Beweiswerterhaltung kryptographisch signierter Dokumente</bsi:title>
+		<bsi:version>1.3</bsi:version>
+		<bsi:releaseDate>2024</bsi:releaseDate>
+		<doc:documents xmlns:doc="https://bsi.bund.de/TR-ESOR/testdata/documents">
+			<doc:document docType="master" format="document">
+				<bsi:title>TR-ESOR – Beweiswerterhaltung kryptographisch signierter Dokumente</bsi:title>
+				<bsi:version>1.3</bsi:version>
+				<bsi:releaseDate>31.03.2022</bsi:releaseDate>
+			</doc:document>
+			<doc:document docType="appendix" format="document">
+				<bsi:title>Profilierung der Evidence Records gemäß RFC4998 und RFC6283</bsi:title>
+				<bsi:version>1.3</bsi:version>
+				<bsi:releaseDate>31.03.2022</bsi:releaseDate>
+			</doc:document>
+		</doc:documents>
+</bsi:technicalGuideline>
