@@ -83,18 +83,36 @@ def _mldsa_test_keys():
     )
 
 
-def _self_signed_certificate(key):
-    name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "SignXML test")])
+def _test_certificate(key, common_name="SignXML test", *, issuer=None, ca=False):
+    name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, common_name)])
+    issuer_name, issuer_key = (name, key) if issuer is None else issuer
+    algorithm = hashes.SHA256() if isinstance(issuer_key, ec.EllipticCurvePrivateKey) else None
     now = datetime.now(timezone.utc)
     return (
         x509.CertificateBuilder()
         .subject_name(name)
-        .issuer_name(name)
+        .issuer_name(issuer_name)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=1))
-        .sign(key, None)
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+        .add_extension(_key_usage(digital_signature=not ca, key_cert_sign=ca, crl_sign=ca), critical=True)
+        .sign(issuer_key, algorithm)
+    )
+
+
+def _key_usage(digital_signature=False, key_cert_sign=False, crl_sign=False):
+    return x509.KeyUsage(
+        digital_signature=digital_signature,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        key_cert_sign=key_cert_sign,
+        crl_sign=crl_sign,
+        encipher_only=False,
+        decipher_only=False,
     )
 
 
@@ -667,19 +685,6 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
             # TODO: negative: verify with wrong cert, wrong CA
 
     def test_x509_cert_chain_verification_time(self):
-        def make_key_usage(digital_signature=False, key_cert_sign=False, crl_sign=False):
-            return x509.KeyUsage(
-                digital_signature=digital_signature,
-                content_commitment=False,
-                key_encipherment=False,
-                data_encipherment=False,
-                key_agreement=False,
-                key_cert_sign=key_cert_sign,
-                crl_sign=crl_sign,
-                encipher_only=False,
-                decipher_only=False,
-            )
-
         tree = etree.parse(self.example_xml_files[0])
         ca_key = ec.generate_private_key(ec.SECP384R1())
         ca_name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "SignXML Test CA")])
@@ -692,7 +697,7 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
             .not_valid_before(datetime(2020, 1, 1, tzinfo=timezone.utc))
             .not_valid_after(datetime(2030, 1, 1, tzinfo=timezone.utc))
             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-            .add_extension(make_key_usage(key_cert_sign=True, crl_sign=True), critical=True)
+            .add_extension(_key_usage(key_cert_sign=True, crl_sign=True), critical=True)
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
             .sign(ca_key, hashes.SHA384())
         )
@@ -707,7 +712,7 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
             .not_valid_before(datetime(2020, 1, 1, tzinfo=timezone.utc))
             .not_valid_after(datetime(2021, 1, 1, tzinfo=timezone.utc))
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .add_extension(make_key_usage(digital_signature=True), critical=True)
+            .add_extension(_key_usage(digital_signature=True), critical=True)
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key()), critical=False)
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
             .sign(ca_key, hashes.SHA384())
@@ -803,19 +808,6 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
                 XMLSigner().sign(data, key=key, cert=cert)
 
     def test_x509_cert_chain_requires_digital_signature_key_usage(self):
-        def make_key_usage(digital_signature=False, key_cert_sign=False, crl_sign=False):
-            return x509.KeyUsage(
-                digital_signature=digital_signature,
-                content_commitment=False,
-                key_encipherment=False,
-                data_encipherment=False,
-                key_agreement=False,
-                key_cert_sign=key_cert_sign,
-                crl_sign=crl_sign,
-                encipher_only=False,
-                decipher_only=False,
-            )
-
         verifier = get_verifier_for_year(2027)
         tree = etree.parse(self.example_xml_files[0])
         ca_key = ec.generate_private_key(ec.SECP384R1())
@@ -829,7 +821,7 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
             .not_valid_before(datetime(2026, 1, 1))
             .not_valid_after(datetime(2030, 1, 1))
             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-            .add_extension(make_key_usage(key_cert_sign=True, crl_sign=True), critical=True)
+            .add_extension(_key_usage(key_cert_sign=True, crl_sign=True), critical=True)
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
             .sign(ca_key, hashes.SHA384())
         )
@@ -845,7 +837,7 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
                 .not_valid_before(datetime(2026, 1, 1))
                 .not_valid_after(datetime(2030, 1, 1))
                 .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-                .add_extension(make_key_usage(digital_signature=digital_signature), critical=True)
+                .add_extension(_key_usage(digital_signature=digital_signature), critical=True)
                 .add_extension(x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key()), critical=False)
                 .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
                 .sign(ca_key, hashes.SHA384())
@@ -1868,11 +1860,8 @@ class TestMLDSA(unittest.TestCase):
         with self.assertRaises(InvalidSignature):
             signer.sign(etree.Element("Test"), key=key)
 
-    @unittest.skipUnless(
-        hasattr(x509.oid.PublicKeyAlgorithmOID, "ML_DSA_44"), "ML-DSA certificates require cryptography 49"
-    )
     def test_certificate(self):
-        cert = _self_signed_certificate(self.key)
+        cert = _test_certificate(self.key)
         signer = XMLSigner(signature_algorithm=self.algorithm)
         for add_key in (False, True):
             with self.subTest(always_add_key_value=add_key):
@@ -2167,7 +2156,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         if not keys:
             self.skipTest("EdDSA is unavailable in the cryptography backend")
         for method, key in keys.items():
-            cert = _self_signed_certificate(key)
+            cert = _test_certificate(key)
             config = XAdESSignatureConfiguration(signature_methods=frozenset({method}))
             denied = replace(config, signature_methods=frozenset({SignatureMethod.RSA_SHA256}))
             etsi_uri = method.value.replace("#eddsa-", "#")
@@ -2186,21 +2175,57 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
                         with self.assertRaisesRegex(InvalidInput, "forbidden"):
                             verify(expect_config=denied)
 
-    @unittest.skipUnless(
-        hasattr(x509.oid.PublicKeyAlgorithmOID, "ML_DSA_44"), "ML-DSA certificates require cryptography 49"
-    )
     def test_xades_mldsa(self):
         keys = _mldsa_test_keys()
         if not keys:
             self.skipTest("ML-DSA is unavailable in the cryptography backend")
         for method, key in keys.items():
             with self.subTest(method=method):
-                cert = _self_signed_certificate(key)
+                cert = _test_certificate(key)
                 config = XAdESSignatureConfiguration(signature_methods=frozenset({method}))
                 signed = XAdESSigner(signature_algorithm=method).sign(etree.Element("Doc"), key=key, cert=[cert])
                 payload, props, _ = XAdESVerifier().verify(signed, x509_cert=cert, expect_config=config)
                 self.assertEqual(payload.signed_xml.tag, "Doc")
                 self.assertIsInstance(props, XAdESVerifyResult)
+
+    def test_xades_mldsa_only_rejects_ec_signatures(self):
+        config = XAdESSignatureConfiguration(signature_methods=frozenset({SignatureMethod.ML_DSA_65}))
+        keys = {SignatureMethod.ECDSA_SHA256: ec.generate_private_key(ec.SECP256R1()), **_eddsa_test_keys()}
+        for method, key in keys.items():
+            cert = _test_certificate(key)
+            for uri in {method.value, method.value.replace("#eddsa-", "#")}:
+                with self.subTest(uri=uri):
+                    signed = XAdESSigner(signature_algorithm=uri).sign(etree.Element("Doc"), key=key, cert=[cert])
+                    verify = partial(XAdESVerifier().verify, signed, x509_cert=cert)
+                    self.assertEqual(verify()[0].signed_xml.tag, "Doc")
+                    with self.assertRaisesRegex(InvalidInput, f"Signature method {method.name} forbidden"):
+                        verify(expect_config=config)
+
+    def test_xades_mldsa_certificate_chain(self):
+        try:
+            root_key = mldsa.MLDSA65PrivateKey.generate()
+            issuer_key = mldsa.MLDSA65PrivateKey.generate()
+            key = mldsa.MLDSA65PrivateKey.generate()
+        except cryptography.exceptions.UnsupportedAlgorithm:
+            self.skipTest("ML-DSA is unavailable in the cryptography backend")
+        root = _test_certificate(root_key, "Root", ca=True)
+        method = SignatureMethod.ML_DSA_65
+        config = XAdESSignatureConfiguration(signature_methods=frozenset({method}))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            ca_path = Path(temp_dir) / "ca.pem"
+            ca_path.write_bytes(root.public_bytes(serialization.Encoding.PEM))
+            for intermediate_key in (issuer_key, ec.generate_private_key(ec.SECP256R1())):
+                with self.subTest(issuer=type(intermediate_key).__name__):
+                    intermediate = _test_certificate(
+                        intermediate_key, "Intermediate", issuer=(root.subject, root_key), ca=True
+                    )
+                    leaf = _test_certificate(key, issuer=(intermediate.subject, intermediate_key))
+                    signed = XAdESSigner(signature_algorithm=method).sign(
+                        etree.Element("Doc"), key=key, cert=[leaf, intermediate]
+                    )
+                    payload, props, _ = XAdESVerifier().verify(signed, ca_pem_file=str(ca_path), expect_config=config)
+                    self.assertEqual(payload.signed_xml.tag, "Doc")
+                    self.assertIsInstance(props, XAdESVerifyResult)
 
     def test_xades_requires_x509(self):
         cert, key = self.load_example_keys()
