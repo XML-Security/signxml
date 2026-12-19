@@ -47,7 +47,7 @@ from signxml import (
     namespaces,
     processor,
 )
-from signxml.util import SigningSettings, ds_tag
+from signxml.util import SigningSettings, ds_tag, xades_tag
 from signxml.xades import (
     XAdESDataObjectFormat,
     XAdESSignatureConfiguration,
@@ -2315,9 +2315,19 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
                 self.assertEqual([role.text for role in roles], ["author", "approver"])
 
     def test_data_object_format_for_payloads_and_key_info(self):
+        def add_commitment(properties, sig_root, signing_settings):
+            properties.append(
+                etree.fromstring(f"""
+                <CommitmentTypeIndication xmlns="{namespaces.xades}">
+                  <CommitmentTypeId><Identifier>urn:example:approval</Identifier></CommitmentTypeId>
+                  <AllSignedDataObjects/>
+                </CommitmentTypeIndication>""")
+            )
+
         cert, key = self.load_example_keys()
         doc = etree.fromstring(b'<Doc><A Id="a"/><B Id="b"/></Doc>')
         signer = XAdESSigner(data_object_format=self.data_object_format)
+        signer.signed_data_object_properties_annotators.append(add_commitment)
         signed = signer.sign(doc, key=key, cert=cert, reference_uri=["#a", "#b"])
         references = signed.findall(".//ds:SignedInfo/ds:Reference", namespaces)
         config = replace(xades_example_cert, expect_references=4)
@@ -2331,6 +2341,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         self.assertEqual(formats[-1].get("ObjectReference"), "#" + references[-1].attrib["Id"])
         self.assertEqual(formats[-1].findtext("xades:MimeType", namespaces=namespaces), "application/xml")
         self.assertIsNone(formats[-1].find("xades:Description", namespaces))
+        self.assertEqual(formats[-1].getnext().tag, xades_tag("CommitmentTypeIndication"))
 
     def test_xades_roundtrip_with_c14n_algorithms(self):
         cert, key = self.load_example_keys()

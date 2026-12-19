@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from lxml.etree import SubElement, _Element
+from lxml.etree import Element, SubElement, _Element
 
 from .. import SignatureConfiguration, VerifyResult, XMLSignatureProcessor, XMLSigner, XMLVerifier
 from ..algorithms import (
@@ -212,10 +212,11 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         # EN 319 132-1 clause 6.3(k) also covers the signed KeyInfo. Its format must be
         # in SignedProperties before we digest them, even though its reference comes last.
         key_info_ref_id = f"SignXMLReference{self._get_token()}"
-        key_info_format = SubElement(
-            signed_data_object_properties, xades_tag("DataObjectFormat"), ObjectReference=f"#{key_info_ref_id}"
-        )
+        key_info_format = Element(xades_tag("DataObjectFormat"), ObjectReference=f"#{key_info_ref_id}")
         SubElement(key_info_format, xades_tag("MimeType")).text = "application/xml"
+        # DataObjectFormat precedes any commitments and timestamps added by annotators.
+        formats = self._findall(signed_data_object_properties, "xades:DataObjectFormat")
+        signed_data_object_properties.insert(len(formats), key_info_format)
         self._add_reference_to_signed_info(sig_root, signed_properties, Type=self._signed_properties_type)
         self._add_reference_to_signed_info(sig_root, key_info, Id=key_info_ref_id)
 
