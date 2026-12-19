@@ -123,8 +123,8 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         The signer pairs **SignerRoleV2** with **SigningCertificateV2** by default. Enabling
         ``use_deprecated_legacy_signing_certificate`` pairs **SignerRole** with **SigningCertificate**.
     :param data_object_format:
-        If you need your XAdES signature to carry the **DataObjectFormat** element, use this parameter to pass a
-        :class:`XAdESDataObjectFormat` object carrying the Description and MimeType strings for the element.
+        An :class:`XAdESDataObjectFormat` with the description and MIME type for each payload.
+        The signed **KeyInfo** has its own **DataObjectFormat** with MIME type ``application/xml``.
     :param xml_signer_args:
         Parameters to pass to the :class:`signxml.XMLSigner` constructor.
     """
@@ -209,8 +209,15 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         )
         for dop_annotator in self.signed_data_object_properties_annotators:
             dop_annotator(signed_data_object_properties, sig_root=sig_root, signing_settings=signing_settings)
+        # EN 319 132-1 clause 6.3(k) also covers the signed KeyInfo. Its format must be
+        # in SignedProperties before we digest them, even though its reference comes last.
+        key_info_ref_id = f"SignXMLReference{self._get_token()}"
+        key_info_format = SubElement(
+            signed_data_object_properties, xades_tag("DataObjectFormat"), ObjectReference=f"#{key_info_ref_id}"
+        )
+        SubElement(key_info_format, xades_tag("MimeType")).text = "application/xml"
         self._add_reference_to_signed_info(sig_root, signed_properties, Type=self._signed_properties_type)
-        self._add_reference_to_signed_info(sig_root, key_info)
+        self._add_reference_to_signed_info(sig_root, key_info, Id=key_info_ref_id)
 
     def _add_reference_to_signed_info(self, sig_root, node_to_reference, **attrs):
         signed_info = self._find(sig_root, "SignedInfo")
