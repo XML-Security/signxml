@@ -188,7 +188,6 @@ class XMLSigner(XMLSignatureProcessor):
             pass an :class:`signxml.ExternalSigningKey`. Its public key must match the first certificate in ``cert``,
             if supplied. External signing does not use ``passphrase`` and does not support HMAC.
             RSA signing keys must be at least 2048 bits for both PKCS#1 v1.5 and PSS.
-            DSA-SHA256 requires a 2048- or 3072-bit ``p`` and a 256-bit ``q``.
         :param passphrase: Passphrase to use to decrypt the key, if any.
         :param cert:
             X.509 certificate to use for signing. This should be a string containing a PEM-formatted certificate, or an

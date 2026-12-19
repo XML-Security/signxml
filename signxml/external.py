@@ -68,7 +68,6 @@ class ExternalSigningKey:
         The corresponding cryptography RSA, EC, DSA, EdDSA, or ML-DSA public-key object.
         SignXML uses it to populate KeyInfo and verify the callback's result.
         RSA signing keys must be at least 2048 bits.
-        DSA-SHA256 requires a 2048- or 3072-bit ``p`` and a 256-bit ``q``.
     :param signer:
         A synchronous callable taking one :class:`SigningRequest` and returning
         signature bytes. Return raw RSA, EdDSA, or ML-DSA signature bytes, or an ASN.1 DER
