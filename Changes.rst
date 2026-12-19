@@ -1,3 +1,22 @@
+Changes for v5.5.2 (2026-12-19)
+===============================
+
+-  Allow fixed XPath signature exclusions in XAdES verification (#335)
+
+-  Keep XAdES data object formats before commitments and timestamps
+   (#334)
+
+-  Enforce XML Signature 1.1 parameters for DSA-SHA256 signing (#332)
+
+-  Require at least 2048 bits for RSA signing (#331)
+
+-  Describe signed KeyInfo in XAdES DataObjectFormat (#330)
+
+-  Require the XAdES SignedProperties reference type (#329)
+
+-  Check that XAdES qualifying properties target the verified signature
+   (#328)
+
 Changes for v5.5.1 (2026-12-19)
 ===============================
 
