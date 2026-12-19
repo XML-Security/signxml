@@ -476,15 +476,8 @@ class XMLSigner(XMLSignatureProcessor):
             SubElement(
                 transforms_node, self._ds_tag("Transform"), Algorithm=SignatureConstructionMethod.enveloped.value
             )
-            if not exclude_c14n_transform_element:
-                SubElement(transforms_node, self._ds_tag("Transform"), Algorithm=reference.c14n_method.value)
-        else:
-            if not exclude_c14n_transform_element:
-                c14n_xform = SubElement(
-                    transforms_node,
-                    self._ds_tag("Transform"),
-                    Algorithm=reference.c14n_method.value,
-                )
+        if not exclude_c14n_transform_element:
+            c14n_xform = SubElement(transforms_node, self._ds_tag("Transform"), Algorithm=reference.c14n_method.value)
             if reference.inclusive_ns_prefixes:
                 SubElement(
                     c14n_xform, ec_tag("InclusiveNamespaces"), PrefixList=" ".join(reference.inclusive_ns_prefixes)

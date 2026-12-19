@@ -1249,7 +1249,7 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
         signed_with_insp = signer.sign(inclusive_ns_prefixes=["saml", "samlp", "ds"], **sign_args)
         self.assertEqual(
             signed_with_insp.find(".//ds:SignatureValue", namespaces=namespaces).text,
-            "V3HwLySk6TmkPFlqtOU3xCln1Cga7v30rFqy8ZmJITA=",
+            "A4RAi5ztYQmfentCcw4EeAOCjLOYGXw6V5DjAkRkoUc=",
         )
         signed_without_insp = signer.sign(**sign_args)
         self.assertEqual(
@@ -2053,6 +2053,20 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
                     exclusive = c14n_algorithm == CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0
                     expected = [c14n_algorithm.value] if exclusive else []
                     self.assertEqual([t.get("Algorithm") for t in transforms], expected)
+
+    def test_enveloped_reference_inclusive_namespaces(self):
+        cert, key = self.load_example_keys()
+        doc = etree.fromstring(
+            b'<Doc Id="doc" xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+            b'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><N xsi:type="xs:integer">1</N></Doc>'
+        )
+        reference = SignatureReference(URI="#doc", inclusive_ns_prefixes=["xs"])
+        signer = XAdESSigner(c14n_algorithm=CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0)
+        signed = signer.sign(doc, key=key, cert=cert, reference_uri=[reference])
+        results = XAdESVerifier().verify(
+            etree.tostring(signed), x509_cert=cert, expect_config=xades_sha1_ok_example_cert
+        )
+        self.assertEqual(results[0].signed_xml.nsmap["xs"], "http://www.w3.org/2001/XMLSchema")
 
     def test_xades_roundtrip_with_cert_chain(self):
         cert, key = self.load_example_keys()
