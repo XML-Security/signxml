@@ -325,8 +325,6 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
     """
     Create a new XAdES Signature Verifier object, which can be used to verify multiple pieces of data.
 
-    The signed properties must be embedded in the signature's **ds:Object**.
-    Their **QualifyingProperties** container must target that signature by Id.
     The reference to **SignedProperties** must have Type ``http://uri.etsi.org/01903#SignedProperties``.
     """
 
