@@ -2277,15 +2277,23 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
                 roles = props.findall(f"xades:{role_tag}/xades:ClaimedRoles/xades:ClaimedRole", namespaces)
                 self.assertEqual([role.text for role in roles], ["author", "approver"])
 
-    def test_data_object_format_for_each_payload(self):
+    def test_data_object_format_for_payloads_and_key_info(self):
         cert, key = self.load_example_keys()
         doc = etree.fromstring(b'<Doc><A Id="a"/><B Id="b"/></Doc>')
-        signed = XAdESSigner().sign(doc, key=key, cert=cert, reference_uri=["#a", "#b"])
+        signer = XAdESSigner(data_object_format=self.data_object_format)
+        signed = signer.sign(doc, key=key, cert=cert, reference_uri=["#a", "#b"])
         references = signed.findall(".//ds:SignedInfo/ds:Reference", namespaces)
-        formats = signed.findall(".//xades:DataObjectFormat", namespaces)
-        self.assertEqual(len(formats), 2)
-        for index, data_format in enumerate(formats):
-            self.assertEqual(data_format.get("ObjectReference"), "#" + references[index].attrib["Id"])
+        config = replace(xades_example_cert, expect_references=4)
+        _, _, props, key_info = XAdESVerifier().verify(signed, x509_cert=cert, expect_config=config)
+        formats = props.signed_xml.findall("xades:SignedDataObjectProperties/xades:DataObjectFormat", namespaces)
+        self.assertEqual(len(formats), 3)
+        for reference, data_format in zip(references[:2], formats[:2]):
+            self.assertEqual(data_format.get("ObjectReference"), "#" + reference.attrib["Id"])
+            self.assertEqual(data_format.findtext("xades:MimeType", namespaces=namespaces), "text/xml")
+        self.assertEqual(references[-1].get("URI"), "#" + key_info.signed_xml.attrib["Id"])
+        self.assertEqual(formats[-1].get("ObjectReference"), "#" + references[-1].attrib["Id"])
+        self.assertEqual(formats[-1].findtext("xades:MimeType", namespaces=namespaces), "application/xml")
+        self.assertIsNone(formats[-1].find("xades:Description", namespaces))
 
     def test_xades_roundtrip_with_c14n_algorithms(self):
         cert, key = self.load_example_keys()
