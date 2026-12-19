@@ -68,7 +68,7 @@ class SignatureReference:
 class XMLSigner(XMLSignatureProcessor):
     """
     Create a new XML Signature Signer object, which can be used to hold configuration information and sign multiple
-    pieces of data. SHA-1 is forbidden for both signature and digest algorithms. See `SHA1 deprecation`_.
+    pieces of data.
 
     :param method:
         ``signxml.methods.enveloped``, ``signxml.methods.enveloping``, or ``signxml.methods.detached``. See
