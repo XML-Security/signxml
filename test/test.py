@@ -1339,6 +1339,27 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
             signed_xml, x509_cert=crt, ignore_ambiguous_key_info=True, expect_config=example_cert_config
         )
 
+    def test_rsa_pss_key_values_with_x509_data(self):
+        crt, key = self.load_example_keys()
+        signer = XMLSigner(signature_algorithm=SignatureMethod.SHA256_RSA_MGF1)
+        signed = signer.sign(etree.Element("Test"), key=key, cert=crt, always_add_key_value=True)
+        key_info = signed.find(".//ds:KeyInfo", namespaces)
+        verify = partial(XMLVerifier().verify, x509_cert=crt, expect_config=example_cert_config)
+
+        verify(signed)
+        key_info.find("ds:KeyValue/ds:RSAKeyValue/ds:Exponent", namespaces).text = "Aw=="
+        with self.assertRaisesRegex(InvalidInput, "different public keys"):
+            verify(signed)
+
+        key_info.remove(key_info.find("ds:KeyValue", namespaces))
+        encoded_key = etree.SubElement(key_info, f"{{{namespaces.dsig11}}}DEREncodedKeyValue")
+        encoding = serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        encoded_key.text = b64encode(x509.load_pem_x509_certificate(crt).public_key().public_bytes(*encoding))
+        verify(signed)
+        encoded_key.text = b64encode(self.keys["rsa"].public_key().public_bytes(*encoding))
+        with self.assertRaisesRegex(InvalidInput, "different public keys"):
+            verify(signed)
+
     def test_mismatched_ecdsa_key_value_with_x509_data(self):
         crt, key = self.load_example_ecdsa_keys()
         data = etree.parse(os.path.join(os.path.dirname(__file__), "example.xml")).getroot()
@@ -2230,7 +2251,7 @@ class TestXAdESInterop(unittest.TestCase):
     _xml_sec_fingerprint = "b77e6878076e42aeb916698199f27f2123c2561bced05f43ca1887405c30813d"
     _bsi_fingerprint = "c9152159e3b6bc39a2263a24c840a72615747018b86787fe847b988b5de92321"
 
-    def _verify(self, path, fingerprint, *, documents=None, policy=None, ignore_ambiguous_key_info=False):
+    def _verify(self, path, fingerprint, *, documents=None, policy=None):
         data = (self._fixtures / path).read_bytes()
         root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
         cert_text = root.find(".//ds:KeyInfo/ds:X509Data/ds:X509Certificate", namespaces).text
@@ -2239,7 +2260,6 @@ class TestXAdESInterop(unittest.TestCase):
         config = XAdESSignatureConfiguration(
             expect_references=2,
             verification_time=get_cert_midpoint_verification_time(cert_text),
-            ignore_ambiguous_key_info=ignore_ambiguous_key_info,
         )
         payload, properties = XAdESVerifier().verify(
             data,
@@ -2252,14 +2272,8 @@ class TestXAdESInterop(unittest.TestCase):
         self.assertEqual(properties.signed_xml.tag, f"{{{namespaces.xades}}}SignedProperties")
         return payload, properties.signed_properties
 
-    @unittest.expectedFailure
-    def test_bsi_rsa_pss_key_value(self):
-        # The RSAKeyValue comparison does not handle RSA-PSS yet.
-        self._verify("bsi/document-XADES-enveloping.xml", self._bsi_fingerprint)
-
     def test_bsi_rsa_pss(self):
-        # Use the pinned certificate alone to exercise signature and reference verification.
-        verify = partial(self._verify, fingerprint=self._bsi_fingerprint, ignore_ambiguous_key_info=True)
+        verify = partial(self._verify, fingerprint=self._bsi_fingerprint)
         documents = {"XML_DATA.xml": (self._fixtures / "bsi/XML_DATA.xml").read_bytes()}
         payload, properties = verify("bsi/002-test-document-XADES-detached.xml", documents=documents)
         self.assertEqual(payload.signed_data, documents["XML_DATA.xml"])

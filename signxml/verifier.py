@@ -812,7 +812,9 @@ class XMLVerifier(XMLSignatureProcessor):
 
             return p == pubk_p and q == pubk_q and g == pubk_g
 
-        elif signature_alg.name.startswith("RSA_") and isinstance(public_key, rsa.RSAPublicKey):
+        elif (signature_alg.name.startswith("RSA_") or signature_alg.name.endswith("_RSA_MGF1")) and isinstance(
+            public_key, rsa.RSAPublicKey
+        ):
             rsa_key_value = self._find(key_value, "RSAKeyValue")
             n = self._get_long(rsa_key_value, "Modulus")
             e = self._get_long(rsa_key_value, "Exponent")
@@ -862,7 +864,7 @@ class XMLVerifier(XMLSignatureProcessor):
             return p == pubk_p and q == pubk_q and g == pubk_g
 
         elif (
-            signature_alg.name.startswith("RSA_")
+            (signature_alg.name.startswith("RSA_") or signature_alg.name.endswith("_RSA_MGF1"))
             and isinstance(der_public_key, rsa.RSAPublicKey)
             and isinstance(public_key, rsa.RSAPublicKey)
         ):
