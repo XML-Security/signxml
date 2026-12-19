@@ -1,14 +1,15 @@
-"""EdDSA and ML-DSA sign SignedInfo directly and use DER-encoded public keys."""
+"""Signing key requirements and key types for EdDSA and ML-DSA."""
 
 from __future__ import annotations
 
 from typing import Union
 
-from cryptography.hazmat.primitives.asymmetric import ed448, ed25519, mldsa
+from cryptography.hazmat.primitives.asymmetric import ed448, ed25519, mldsa, rsa
 
 from .algorithms import SignatureMethod
 from .exceptions import InvalidInput
 
+# EdDSA and ML-DSA sign SignedInfo directly and use DER-encoded public keys.
 _MessagePrivateKey = Union[
     ed25519.Ed25519PrivateKey,
     ed448.Ed448PrivateKey,
@@ -38,6 +39,12 @@ _public_key_types: dict[SignatureMethod, type[_MessagePublicKey]] = {
     SignatureMethod.ML_DSA_65: mldsa.MLDSA65PublicKey,
     SignatureMethod.ML_DSA_87: mldsa.MLDSA87PublicKey,
 }
+
+
+def _check_signing_key(key: object) -> None:
+    # Apply the XML Signature 1.1 section 6.4.2 minimum to both RSA padding schemes.
+    if isinstance(key, (rsa.RSAPrivateKey, rsa.RSAPublicKey)) and key.key_size < 2048:
+        raise InvalidInput("RSA signing keys must be at least 2048 bits")
 
 
 def _validate_signature_context(signature_algorithm: SignatureMethod, context: bytes) -> None:
