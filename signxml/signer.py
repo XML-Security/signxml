@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.hmac import HMAC
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
 from lxml.etree import Comment, Element, QName, SubElement, _Element, strip_tags
 
-from ._signature_keys import _MessagePrivateKey, _private_key_types, _validate_signature_context
+from ._signature_keys import _check_signing_key, _MessagePrivateKey, _private_key_types, _validate_signature_context
 from .algorithms import (
     CanonicalizationMethod,
     DigestAlgorithm,
@@ -187,6 +187,7 @@ class XMLSigner(XMLSignatureProcessor):
             HMAC, this should be a string containing the shared secret. For a private key held by an external provider,
             pass an :class:`signxml.ExternalSigningKey`. Its public key must match the first certificate in ``cert``,
             if supplied. External signing does not use ``passphrase`` and does not support HMAC.
+            RSA signing keys must be at least 2048 bits for both PKCS#1 v1.5 and PSS.
         :param passphrase: Passphrase to use to decrypt the key, if any.
         :param cert:
             X.509 certificate to use for signing. This should be a string containing a PEM-formatted certificate, or an
@@ -275,6 +276,7 @@ class XMLSigner(XMLSignatureProcessor):
             else:
                 signing_settings.key = key
             if not isinstance(key, ExternalSigningKey):
+                _check_signing_key(signing_settings.key)
                 expected_key_type = _private_key_types.get(self.sign_alg)
                 if expected_key_type is not None and not isinstance(signing_settings.key, expected_key_type):
                     raise InvalidInput(f"Signature method {self.sign_alg.name} requires a matching private key")

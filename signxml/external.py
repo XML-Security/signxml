@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 from cryptography.hazmat.primitives.asymmetric.padding import MGF1, PSS, PKCS1v15
 
-from ._signature_keys import _MessagePublicKey, _public_key_types, _validate_signature_context
+from ._signature_keys import _check_signing_key, _MessagePublicKey, _public_key_types, _validate_signature_context
 from .algorithms import SignatureMethod, _check_signing_algorithms, digest_algorithm_implementations
 from .exceptions import InvalidInput, InvalidSignature
 
@@ -67,6 +67,7 @@ class ExternalSigningKey:
     :param public_key:
         The corresponding cryptography RSA, EC, DSA, EdDSA, or ML-DSA public-key object.
         SignXML uses it to populate KeyInfo and verify the callback's result.
+        RSA signing keys must be at least 2048 bits.
     :param signer:
         A synchronous callable taking one :class:`SigningRequest` and returning
         signature bytes. Return raw RSA, EdDSA, or ML-DSA signature bytes, or an ASN.1 DER
@@ -123,6 +124,7 @@ class ExternalSigningKey:
             supported = expected_key_type is not None and isinstance(self._public_key, expected_key_type)
         if not supported:
             raise InvalidInput(f"Signature method {algorithm.name} is incompatible with the external public key")
+        _check_signing_key(self._public_key)
 
     def sign(self, request: SigningRequest) -> bytes:
         """Call the provider and verify its result before returning signature bytes.

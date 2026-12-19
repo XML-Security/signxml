@@ -12,7 +12,7 @@ from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
-from functools import partial
+from functools import cache, partial
 from glob import glob
 from pathlib import Path
 from typing import ClassVar
@@ -83,23 +83,25 @@ def _mldsa_test_keys():
     )
 
 
-def _test_certificate(key, common_name="SignXML test", *, issuer=None, ca=False):
+def _test_certificate(key, common_name="SignXML test", *, issuer=None, ca=False, now=None, serial=None, extensions=()):
     name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, common_name)])
     issuer_name, issuer_key = (name, key) if issuer is None else issuer
     algorithm = hashes.SHA256() if isinstance(issuer_key, ec.EllipticCurvePrivateKey) else None
-    now = datetime.now(timezone.utc)
-    return (
+    now = now or datetime.now(timezone.utc)
+    builder = (
         x509.CertificateBuilder()
         .subject_name(name)
         .issuer_name(issuer_name)
         .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
+        .serial_number(serial or x509.random_serial_number())
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
         .add_extension(_key_usage(digital_signature=not ca, key_cert_sign=ca, crl_sign=ca), critical=True)
-        .sign(issuer_key, algorithm)
     )
+    for extension in extensions:
+        builder = builder.add_extension(extension, critical=False)
+    return builder.sign(issuer_key, algorithm)
 
 
 def _key_usage(digital_signature=False, key_cert_sign=False, crl_sign=False):
@@ -187,13 +189,32 @@ parser.resolvers.add(URIResolver())
 interop_dir = os.path.join(os.path.dirname(__file__), "interop")
 
 
+@cache
+def _rsa_signing_chain():
+    # Reserve the 1024-bit example.pem and example.key for legacy verification and rejection tests.
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    # Legacy XAdES serial numbers must fit libxml2's xsd:integer range.
+    ca_cert = _test_certificate(ca_key, "Test CA", ca=True, now=example_cert_verification_time, serial=1)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    cert = _test_certificate(
+        key,
+        "*.example.com",
+        issuer=(ca_cert.subject, ca_key),
+        now=example_cert_verification_time,
+        serial=2,
+        extensions=[
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
+            x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]),
+        ],
+    )
+    pem = serialization.Encoding.PEM
+    private_key = key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    return cert.public_bytes(pem), private_key, ca_cert.public_bytes(pem)
+
+
 class LoadExampleKeys:
     def load_example_keys(self):
-        with open(os.path.join(os.path.dirname(__file__), "example.pem"), "rb") as fh:
-            crt = fh.read()
-        with open(os.path.join(os.path.dirname(__file__), "example.key"), "rb") as fh:
-            key = fh.read()
-        return crt, key
+        return _rsa_signing_chain()[:2]
 
     def load_example_ecdsa_keys(self):
         with open(os.path.join(os.path.dirname(__file__), "example_ecdsa.pem"), "rb") as fh:
@@ -413,7 +434,6 @@ class TestVerifyXML(unittest.TestCase, LoadExampleKeys):
             XMLVerifier().verify(root, hmac_key=b"demo-key", expect_config=config)
 
     def test_example_multi(self):
-        cert, _ = self.load_example_keys()
         with open(os.path.join(os.path.dirname(__file__), "example.pem")) as fh:
             cert = fh.read()
         example_file = os.path.join(os.path.dirname(__file__), "example-125.xml")
@@ -425,7 +445,6 @@ class TestVerifyXML(unittest.TestCase, LoadExampleKeys):
         )
 
     def test_example_multi_unspecified_reference_count(self):
-        cert, _ = self.load_example_keys()
         with open(os.path.join(os.path.dirname(__file__), "example.pem")) as fh:
             cert = fh.read()
         example_file = os.path.join(os.path.dirname(__file__), "example-125.xml")
@@ -654,11 +673,26 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
         for _ in executor.map(test_case, itertools.product(digest_algs, sig_algs, methods, c14n_algs)):
             pass
 
+    def test_reject_short_rsa_signing_keys(self):
+        pem = Path(__file__).with_name("example.key").read_bytes()
+        key = serialization.load_pem_private_key(pem, password=None)
+        self.assertEqual(key.key_size, 1024)
+        callback = Mock()
+        external = ExternalSigningKey(public_key=key.public_key(), signer=callback)
+        for algorithm in (SignatureMethod.RSA_SHA256, SignatureMethod.SHA256_RSA_MGF1):
+            signer = XMLSigner(signature_algorithm=algorithm)
+            for signing_key in (pem, key, external):
+                with self.subTest(algorithm=algorithm, key_type=type(signing_key)):
+                    with self.assertRaisesRegex(InvalidInput, "at least 2048 bits"):
+                        signer.sign(etree.Element("Test"), key=signing_key)
+            with self.assertRaisesRegex(InvalidInput, "at least 2048 bits"):
+                external.sign(SigningRequest(b"SignedInfo", algorithm))
+        callback.assert_not_called()
+
     def test_x509_certs(self):
         verifier = get_no_dsig_key_usage_ee_policy_verifier_for_year(2015)
         tree = etree.parse(self.example_xml_files[0])
-        ca_pem_file = os.path.join(os.path.dirname(__file__), "example-ca.pem").encode("utf-8")
-        crt, key = self.load_example_keys()
+        crt, key, ca_cert = _rsa_signing_chain()
         for method in methods.enveloped, methods.enveloping:
             data = tree.getroot()
             reset_tree(data, method)
@@ -676,8 +710,11 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
                 verifier.verify(signed_data, x509_cert=crt, cert_subject_name="test")
 
             # FIXME: create new test case with reconfigured CA/EKU
-            with self.assertRaisesRegex(InvalidCertificate, "required EKU not found"):
-                verifier.verify(signed_data, ca_pem_file=ca_pem_file)
+            with tempfile.TemporaryDirectory() as temp_dir:
+                ca_pem_file = Path(temp_dir) / "ca.pem"
+                ca_pem_file.write_bytes(ca_cert)
+                with self.assertRaisesRegex(InvalidCertificate, "required EKU not found"):
+                    verifier.verify(signed_data, ca_pem_file=ca_pem_file)
 
             with self.assertRaisesRegex(InvalidCertificate, "required EKU not found"):
                 verifier.verify(signed_data)
@@ -2327,9 +2364,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         self.assertEqual(results[0].signed_xml.nsmap["xs"], "http://www.w3.org/2001/XMLSchema")
 
     def test_xades_roundtrip_with_cert_chain(self):
-        cert, key = self.load_example_keys()
-        with open(os.path.join(os.path.dirname(__file__), "example-ca.pem"), "rb") as fh:
-            ca_cert = fh.read()
+        cert, key, ca_cert = _rsa_signing_chain()
         with open(os.path.join(os.path.dirname(__file__), "example.xml"), "rb") as fh:
             doc = etree.parse(fh)
         signer = XAdESSigner(
@@ -2357,8 +2392,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         self.assertTrue(hasattr(verify_results[1], "signed_properties"))
 
     def test_legacy_signing_certificate_chain(self):
-        cert, key = self.load_example_keys()
-        ca_cert = Path(__file__).with_name("example-ca.pem").read_bytes()
+        cert, key, ca_cert = _rsa_signing_chain()
         signer = XAdESSigner()
         signer.use_deprecated_legacy_signing_certificate = True
         signed = signer.sign(etree.Element("Doc"), key=key, cert=[cert, ca_cert])
