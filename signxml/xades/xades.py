@@ -186,9 +186,10 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     :param additional_certificate_references:
         Certificates to reference after the signing certificate in **SigningCertificateV2** or
         **SigningCertificate**. By default the signer references the rest of the chain in ``cert``.
+        Supplying this option replaces all references after the signer, leaving **KeyInfo** unchanged.
         Pass an empty sequence to reference just the signer, or supply a PEM bundle or a sequence
         of PEM certificates or :class:`cryptography.x509.Certificate` objects in the desired order.
-        This leaves **KeyInfo** unchanged. For example, pass ``cert=[leaf]`` to ``sign()`` and
+        For example, pass ``cert=[leaf]`` to ``sign()`` and
         ``additional_certificate_references=[issuer, root]`` here to embed only the leaf.
     :param timestamp_settings:
         Pass ``tsp_client.SigningSettings`` to obtain an RFC 3161 timestamp for **SignatureValue** and

@@ -2623,6 +2623,18 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         self.assertEqual(len(signed.findall(".//xades:CertDigest", namespaces)), 1)
         XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert)
 
+    def test_replace_certificate_references_after_signer(self):
+        key, leaf, ca, root = _xades_signing_chain()
+        signer = XAdESSigner(additional_certificate_references=[root])
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=[leaf, ca])
+        embedded = signed.findall(".//ds:X509Certificate", namespaces)
+        self.assertEqual(
+            [b64decode(c.text) for c in embedded], [c.public_bytes(serialization.Encoding.DER) for c in (leaf, ca)]
+        )
+        digests = signed.findall(".//xades:CertDigest/ds:DigestValue", namespaces)
+        self.assertEqual([b64decode(d.text) for d in digests], [c.fingerprint(hashes.SHA256()) for c in (leaf, root)])
+        XAdESVerifier().verify(signed, x509_cert=leaf, additional_certificates=[root])
+
     def test_additional_certificates_cannot_replace_the_signer(self):
         cert, key, ca = _rsa_signing_chain()
 
