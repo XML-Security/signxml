@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from base64 import b64decode, b64encode
 from datetime import datetime, timedelta, timezone
+from email import policy
 
 import tsp_client
 from cryptography import x509
@@ -74,8 +75,14 @@ def _check_baseline(signature: _Element, properties: _Element, certificate: x509
     if {fmt.get("ObjectReference") for fmt in formats} != {f"#{ref_id}" for ref_id in ids}:
         raise InvalidInput("DataObjectFormat does not match the signed references")
     for fmt in formats:
-        if not (_one(fmt, "xades:MimeType").text or "").strip():
-            raise InvalidInput("Expected a nonempty MimeType in DataObjectFormat")
+        mime_type = _one(fmt, "xades:MimeType").text or ""
+        try:
+            content_type = policy.default.header_factory("Content-Type", mime_type)
+        except (ValueError, RecursionError) as exc:
+            raise InvalidInput("Invalid MimeType in DataObjectFormat") from exc
+        # The email parser can fall back to text/plain when it encounters malformed input.
+        if content_type.defects or not mime_type.isascii() or "*" in (content_type.maintype, content_type.subtype):
+            raise InvalidInput("Invalid MimeType in DataObjectFormat")
     return qualifying
 
 
