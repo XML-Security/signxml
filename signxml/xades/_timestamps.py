@@ -5,11 +5,13 @@ from __future__ import annotations
 from base64 import b64decode, b64encode
 from datetime import datetime, timedelta, timezone
 from email import policy
+from typing import TYPE_CHECKING, Literal
 
 import tsp_client
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
 from lxml.etree import SubElement, _Element
+from tsp_client.exceptions import InvalidInput as TSPInvalidInput
 from tsp_client.exceptions import TSPClientError
 
 from ..algorithms import CanonicalizationMethod, DigestAlgorithm
@@ -17,6 +19,9 @@ from ..exceptions import InvalidCertificate, InvalidInput, InvalidSignature
 from ..processor import XMLSignatureProcessor
 from ..util import SigningSettings, add_pem_header, ds_tag, ec_tag, namespaces, xades_tag
 from ..verifier import XMLVerifier
+
+if TYPE_CHECKING:
+    from .xades import XAdESSignatureConfiguration
 
 _TIMESTAMP_C14N = CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0
 _DER = "http://uri.etsi.org/01903/v1.2.2#DER"
@@ -29,7 +34,13 @@ def _one(parent: _Element, path: str) -> _Element:
     return nodes[0]
 
 
-def _check_baseline(signature: _Element, properties: _Element, certificate: x509.Certificate) -> _Element:
+def _check_baseline(
+    signature: _Element,
+    properties: _Element,
+    certificate: x509.Certificate,
+    *,
+    allow_legacy_signing_certificate: bool = False,
+) -> _Element:
     # Match SignedProperties by Id. The signer adds timestamps under its parent
     # QualifyingProperties element, and the verifier looks for them there.
     if signature.find("ds:Object/xades:QualifyingPropertiesReference", namespaces) is not None:
@@ -51,9 +62,12 @@ def _check_baseline(signature: _Element, properties: _Element, certificate: x509
         raise InvalidInput("Invalid XAdES SigningTime") from exc
     if claimed_time.utcoffset() != timedelta(0):
         raise InvalidInput("XAdES B-T requires a UTC SigningTime")
-    certs = _one(props, "xades:SigningCertificateV2").findall(xades_tag("Cert"))
+    cert_property = "SigningCertificateV2"
+    if allow_legacy_signing_certificate is True and props.find(xades_tag("SigningCertificate")) is not None:
+        cert_property = "SigningCertificate"
+    certs = _one(props, f"xades:{cert_property}").findall(xades_tag("Cert"))
     if not certs or any("URI" in node.attrib for node in certs):
-        raise InvalidInput("Expected SigningCertificateV2 certificate digests without URI attributes")
+        raise InvalidInput(f"Expected {cert_property} certificate digests without URI attributes")
     # Clause 5.2.2 reserves the first reference for the signing certificate.
     # Later references can use different digest algorithms.
     for cert in certs[1:]:
@@ -61,8 +75,10 @@ def _check_baseline(signature: _Element, properties: _Element, certificate: x509
         algorithm = DigestAlgorithm(_one(digest, "ds:DigestMethod").get("Algorithm"))
         value = b64decode(_one(digest, "ds:DigestValue").text or "")
         if value == certificate.fingerprint(algorithm.implementation()):
-            raise InvalidInput("Duplicate signing certificate reference in SigningCertificateV2")
-    for property_name in ("SigningCertificate", "SignerRole", "SignatureProductionPlace"):
+            raise InvalidInput(f"Duplicate signing certificate reference in {cert_property}")
+    for property_name in ("SigningCertificate", "SigningCertificateV2", "SignerRole", "SignatureProductionPlace"):
+        if property_name == cert_property:
+            continue
         if props.find(xades_tag(property_name)) is not None:
             raise InvalidInput(f"{property_name} is not allowed in XAdES B-T")
 
@@ -135,7 +151,12 @@ def _add_timestamp(
 
 
 def _verify_timestamp(
-    processor: XMLVerifier, verifier: tsp_client.TSPVerifier, value: _Element, stamp: _Element
+    processor: XMLVerifier,
+    verifier: tsp_client.TSPVerifier,
+    value: _Element,
+    stamp: _Element,
+    *,
+    verification_time: datetime | Literal["gen_time"] | None = None,
 ) -> tsp_client.VerifyResult:
     # The input is implicit. Include, ReferenceInfo and XMLTimeStamp are not part of this profile.
     method = _one(stamp, "ds:CanonicalizationMethod")
@@ -156,7 +177,9 @@ def _verify_timestamp(
     message = processor._c14n(value, algorithm=algorithm, inclusive_ns_prefixes=prefixes)
     try:
         token = b64decode("".join((encoded.text or "").split()), validate=True)
-        result = verifier.verify(token, message=message)
+        result = verifier.verify(token, message=message, verification_time=verification_time)
+    except TSPInvalidInput as exc:
+        raise InvalidInput(str(exc)) from exc
     except (TSPClientError, ValueError) as exc:
         raise InvalidSignature("Invalid XAdES signature timestamp") from exc
     processor.check_digest_alg_expected(DigestAlgorithm[result.digest_algorithm.name])
@@ -169,8 +192,11 @@ def _verify_timestamps(
     properties: _Element,
     certificate: x509.Certificate,
     verifier: tsp_client.TSPVerifier,
+    config: XAdESSignatureConfiguration,
 ) -> tuple[tsp_client.VerifyResult, ...]:
-    qualifying = _check_baseline(signature, properties, certificate)
+    qualifying = _check_baseline(
+        signature, properties, certificate, allow_legacy_signing_certificate=config.allow_legacy_signing_certificate
+    )
     unsigned = _one(qualifying, "xades:UnsignedProperties")
     props = _one(unsigned, "xades:UnsignedSignatureProperties")
     # EN 319 132-1, table 2 prohibits these properties in the v1.3.2 namespace only.
@@ -189,7 +215,9 @@ def _verify_timestamps(
     value = _one(signature, "ds:SignatureValue")
     results = []
     for stamp in stamps:
-        result = _verify_timestamp(processor, verifier, value, stamp)
+        result = _verify_timestamp(
+            processor, verifier, value, stamp, verification_time=config.timestamp_verification_time
+        )
         _check_time(certificate, result.gen_time)
         results.append(result)
     return tuple(results)

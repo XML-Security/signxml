@@ -62,6 +62,32 @@ against the trusted TSA certificates in ``tsa_roots`` and fails if none are pres
     for timestamp in properties.signature_timestamps:
         print(timestamp.gen_time)
 
+**Verifying older signatures**
+
+Set ``verification_time`` for the document signer and ``timestamp_verification_time`` for the TSA.
+Each defaults to the current time. Supply a timezone-aware datetime for a known validation time
+on or after issuance. To validate each TSA chain at its token's authenticated generation time,
+use ``"gen_time"``. SignXML never uses the signer's claimed **SigningTime** to establish trust.
+
+.. code-block:: python
+
+    from signxml.xades import XAdESSignatureConfiguration
+
+    config = XAdESSignatureConfiguration(
+        verification_time=signer_validation_time,
+        timestamp_verification_time="gen_time",
+    )
+    results = XAdESVerifier().verify(
+        signed, x509_cert=trusted_cert, timestamp_verifier=tsa_verifier, expect_config=config
+    )
+
+Choose trust anchors valid for the time being checked. A compromised TSA key can backdate tokens.
+These checks do not establish historical revocation status.
+
+For signatures that use **SigningCertificate** instead of **SigningCertificateV2**, set
+``allow_legacy_signing_certificate=True`` on the same configuration. This verifies the timestamps
+without claiming current B-T conformance. Signing still requires **SigningCertificateV2** for B-T.
+
 .. [#eddsa] For Ed25519 and Ed448, :class:`signxml.SignatureMethod` uses the RFC 9231 URIs.
    To emit the shorter URIs in ETSI TS 119 312 V2.1.1, Table 16, pass
    ``http://www.w3.org/2021/04/xmldsig-more#ed25519`` or ``http://www.w3.org/2021/04/xmldsig-more#ed448``
