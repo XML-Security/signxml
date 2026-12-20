@@ -23,8 +23,7 @@ import secrets
 from base64 import b64decode, b64encode
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import wraps
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
+from typing import Any, ClassVar, Literal
 
 import tsp_client
 from cryptography import x509
@@ -43,13 +42,6 @@ from ..algorithms import (
 from ..exceptions import InvalidCertificate, InvalidDigest, InvalidInput
 from ..util import SigningSettings, add_pem_header, ds_tag, ensure_bytes, namespaces, xades_tag
 from ._timestamps import _add_timestamp, _check_timestamp_settings, _verify_timestamps
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from typing import Concatenate, ParamSpec
-
-    _P = ParamSpec("_P")
-
 
 _CertificateInputs = str | bytes | Sequence[x509.Certificate | str | bytes]
 
@@ -80,15 +72,6 @@ _SIGNATURE_EXCLUSIONS = {
     (_FILTER2, "/descendant::ds:Signature"): "ds",
     (_FILTER2, "//ds:Signature"): "ds",
 }
-
-
-def _with_parent_signature(
-    wrapped: Callable[Concatenate[XMLSigner, _P], _Element],
-) -> Callable[[Callable[..., _Element]], Callable[Concatenate[XMLSigner, _P], _Element]]:
-    def decorator(wrapper: Callable[..., _Element]) -> Callable[Concatenate[XMLSigner, _P], _Element]:
-        return cast(Any, wraps(wrapped)(wrapper))
-
-    return decorator
 
 
 @dataclass(frozen=True)
@@ -139,17 +122,19 @@ _DEFAULT_XADES_SIGNATURE_CONFIG = XAdESSignatureConfiguration()
 
 @dataclass(frozen=True)
 class XAdESSignaturePolicy:
+    """Signature policy identifier and digest. The optional description is only used when signing."""
+
     Identifier: str
-    Description: str
     DigestMethod: DigestAlgorithm
     DigestValue: str
+    Description: str | None = None
 
 
 @dataclass(frozen=True)
 class XAdESDataObjectFormat:
     """Description and MIME type recorded in the signed properties for a referenced payload."""
 
-    Description: str = "Default XAdES payload description"
+    Description: str | None = None
     MimeType: str = "text/xml"
 
 
@@ -195,13 +180,20 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     :param claimed_roles:
         If you need your XAdES signature to carry the **SignerRole/ClaimedRoles** element, use this parameter to pass a
         list of strings to use as text for the **ClaimedRole** tags.
-        The signer pairs **SignerRoleV2** with **SigningCertificateV2** by default. Enabling
-        ``use_deprecated_legacy_signing_certificate`` pairs **SignerRole** with **SigningCertificate**.
+        The signer uses **SignerRoleV2** with **SigningCertificateV2** and **SignerRole** with **SigningCertificate**.
     :param data_object_format:
         One :class:`XAdESDataObjectFormat` for all payloads or a mapping keyed by reference URI.
         Unspecified formats default to ``application/octet-stream`` for bytes and streams and ``text/xml``
         for XML elements.
         The signed **KeyInfo** has its own **DataObjectFormat** with MIME type ``application/xml``.
+    :param legacy_signing_certificate_digest_algorithm:
+        By default, the signer uses **SigningCertificateV2** with the reference digest algorithm.
+        Set this to a digest algorithm such as ``DigestAlgorithm.SHA256`` to use **SigningCertificate**
+        for older profiles. This setting leaves the reference digests unchanged. B-T signing requires
+        **SigningCertificateV2**.
+
+        SHA-1 is insecure for digital signatures. The signer rejects SHA-1 even in legacy mode.
+        See `SHA1 deprecation`_.
     :param timestamp_settings:
         Pass ``tsp_client.SigningSettings`` to obtain an RFC 3161 timestamp for **SignatureValue** and
         include it as a XAdES B-T **SignatureTimeStamp**. By default no timestamp authority is contacted.
@@ -211,23 +203,13 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     See `Signing files with detached XAdES signatures <#signing-files-with-detached-xades-signatures>`_.
     """
 
-    use_deprecated_legacy_signing_certificate: bool = False
-    legacy_signing_certificate_digest_algorithm: DigestAlgorithm = DigestAlgorithm.SHA256
-    """
-    Digest algorithm for certificates in **SigningCertificate** when
-    ``use_deprecated_legacy_signing_certificate`` is enabled. Defaults to SHA-256.
-    This setting leaves reference and **SigningCertificateV2** digests unchanged.
-
-    SHA-1 is insecure for digital signatures. The signer rejects SHA-1 even in legacy mode.
-    See `SHA1 deprecation`_.
-    """
-
     def __init__(
         self,
         signature_policy: XAdESSignaturePolicy | None = None,
         claimed_roles: list | None = None,
         data_object_format: XAdESDataObjectFormat | Mapping[str, XAdESDataObjectFormat] | None = None,
         *,
+        legacy_signing_certificate_digest_algorithm: DigestAlgorithm | None = None,
         timestamp_settings: tsp_client.SigningSettings | None = None,
         **xml_signer_args,
     ) -> None:
@@ -248,13 +230,10 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         ]
         self.signature_policy = signature_policy
         self.claimed_roles = claimed_roles
+        self.legacy_signing_certificate_digest_algorithm = legacy_signing_certificate_digest_algorithm
         self.timestamp_settings = timestamp_settings
         self.data_object_format = _DEFAULT_DATA_OBJECT_FORMAT if data_object_format is None else data_object_format
         self.namespaces.update(xades=namespaces.xades)
-
-    @_with_parent_signature(XMLSigner.sign)
-    def sign(self, data, always_add_key_value: bool = True, **kwargs: Any) -> _Element:
-        return super().sign(data=data, always_add_key_value=always_add_key_value, **kwargs)
 
     def _finalize_signature(self, sig_root: _Element, signing_settings: SigningSettings) -> None:
         if self.timestamp_settings is not None:
@@ -335,9 +314,10 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         signing_time.text = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
     def add_signing_certificate(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
-        if self.use_deprecated_legacy_signing_certificate:
+        legacy_digest = self.legacy_signing_certificate_digest_algorithm
+        if legacy_digest is not None:
             cert_tag = "SigningCertificate"
-            cert_digest_algorithm = DigestAlgorithm(self.legacy_signing_certificate_digest_algorithm)
+            cert_digest_algorithm = DigestAlgorithm(legacy_digest)
         else:
             cert_tag = "SigningCertificateV2"
             cert_digest_algorithm = self.digest_alg
@@ -356,7 +336,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             digest_value_node = SubElement(cert_digest, ds_tag("DigestValue"), nsmap=self.namespaces)
             digest_value_node.text = b64encode(cert_digest_bytes).decode()
 
-            if self.use_deprecated_legacy_signing_certificate:
+            if legacy_digest is not None:
                 issuer_serial = SubElement(cert_node, xades_tag("IssuerSerial"), nsmap=self.namespaces)
                 issuer_name = SubElement(issuer_serial, ds_tag("X509IssuerName"), nsmap=self.namespaces)
                 # Format each RDN separately to keep the root-to-leaf order required by CAOC (#281).
@@ -377,8 +357,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             sig_policy_id = SubElement(signature_policy_id, xades_tag("SigPolicyId"), nsmap=self.namespaces)
             identifier = SubElement(sig_policy_id, xades_tag("Identifier"), nsmap=self.namespaces)
             identifier.text = self.signature_policy.Identifier
-            description = SubElement(sig_policy_id, xades_tag("Description"), nsmap=self.namespaces)
-            description.text = self.signature_policy.Description
+            if self.signature_policy.Description is not None:
+                description = SubElement(sig_policy_id, xades_tag("Description"), nsmap=self.namespaces)
+                description.text = self.signature_policy.Description
             sig_policy_hash = SubElement(signature_policy_id, xades_tag("SigPolicyHash"), nsmap=self.namespaces)
             SubElement(sig_policy_hash, ds_tag("DigestMethod"), nsmap=self.namespaces, Algorithm=digest_alg.value)
             digest_value_node = SubElement(sig_policy_hash, ds_tag("DigestValue"), nsmap=self.namespaces)
@@ -389,10 +370,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         pass
 
     def add_signer_role(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
-        # SignerRole or SignerRoleV2
         if not self.claimed_roles:
             return
-        role_tag = "SignerRole" if self.use_deprecated_legacy_signing_certificate else "SignerRoleV2"
+        role_tag = "SignerRole" if self.legacy_signing_certificate_digest_algorithm is not None else "SignerRoleV2"
         signer_role = SubElement(signed_signature_properties, xades_tag(role_tag), nsmap=self.namespaces)
         claimed_roles = SubElement(signer_role, xades_tag("ClaimedRoles"), nsmap=self.namespaces)
         for claimed_role in self.claimed_roles:
@@ -418,8 +398,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
                 nsmap=self.namespaces,
                 ObjectReference=f"#{reference.get('Id')}",
             )
-            description = SubElement(data_object_format, xades_tag("Description"), nsmap=self.namespaces)
-            description.text = fmt.Description
+            if fmt.Description is not None:
+                description = SubElement(data_object_format, xades_tag("Description"), nsmap=self.namespaces)
+                description.text = fmt.Description
             mime_type = SubElement(data_object_format, xades_tag("MimeType"), nsmap=self.namespaces)
             mime_type.text = fmt.MimeType
 
