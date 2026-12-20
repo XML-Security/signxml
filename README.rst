@@ -418,6 +418,32 @@ for bytes and binary streams and ``text/xml`` for XML elements.
         expect_config=XAdESSignatureConfiguration(expect_references=len(files) + 2),
     )
 
+**Estonian DigiDoc**
+
+For a single-file `DigiDoc ASiC-E container <https://www.id.ee/en/eid-ecosystem/signing/digidoc-file-formats/>`_
+with one payload reference and one ``SignedProperties`` reference, verify each signature XML file in
+``META-INF`` separately. Map the expected reference URI to the original file bytes. Supply a trusted
+signer certificate and separate TSA roots. For older signatures with ``SigningCertificate``, use
+
+.. code-block:: python
+
+    import tsp_client
+    from signxml.xades import XAdESSignatureConfiguration, XAdESVerifier
+
+    config = XAdESSignatureConfiguration(
+        expect_references=2, verification_time=signer_validation_time,
+        timestamp_verification_time="gen_time", allow_legacy_signing_certificate=True,
+    )
+    results = XAdESVerifier().verify(
+        signature_xml, x509_cert=trusted_signer_cert, expect_config=config,
+        uri_resolver={expected_uri: file_bytes}.get,
+        timestamp_verifier=tsp_client.TSPVerifier(ca_pem_file=tsa_roots),
+    )
+
+Omit the legacy option for ``SigningCertificateV2``. A compromised TSA key can backdate tokens.
+Choose the signer's validation time independently. Check that the returned ``signed_data`` matches the
+expected file. Container rules, revocation evidence and LT validation require separate checks.
+
 XPath signature exclusions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 Some XAdES signers use XPath transforms to exclude all ``ds:Signature`` elements from a whole-document reference
