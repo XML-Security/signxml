@@ -244,6 +244,19 @@ generate, pass the ``method`` argument to ``sign()``:
     signed_root = XMLSigner(method=signxml.methods.detached).sign(root, key=key, cert=cert)
     verified_data = XMLVerifier().verify(signed_root).signed_xml
 
+**Türkiye GİB e-Fatura**
+
+For an enveloped `e-Fatura XAdES-BES signature
+<https://ebelge.gib.gov.tr/dosyalar/kilavuzlar/e-FaturaUygulamasiEntegrasyonKilavuzu-v1.9.pdf#page=17>`_,
+put ``<ds:Signature Id="placeholder"/>`` under the UBL invoice's ``ext:ExtensionContent`` before signing.
+For the two-reference layout, pass ``reference_order=("payload", "signed_properties")`` to
+``XAdESSigner`` and verify with ``XAdESSignatureConfiguration(expect_references=2)``. Set
+``signer.use_deprecated_legacy_signing_certificate = True`` when the recipient requires ``SigningCertificate``.
+
+Check the recipient's supported algorithms and ``SignedProperties`` reference type. The
+`older portal example <https://portal.efatura.gov.tr/efatura/e-FaturaKlavuzu.pdf#page=27>`_ uses RSA-SHA1
+and a versioned reference type. SignXML cannot produce that signature or accept that reference type.
+
 Signing files using the detached method
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 To sign a file, pass a mapping from its reference URI to its contents. SignXML puts the URI and the digest
