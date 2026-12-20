@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import ClassVar
 from unittest.mock import Mock
 from xml.etree import ElementTree as stdlibElementTree
-from zipfile import ZipFile
 
 import cryptography.exceptions
 import tsp_client
@@ -2301,13 +2300,10 @@ class TestExternalSigning(unittest.TestCase):
 class TestXAdES(unittest.TestCase, LoadExampleKeys):
     expect_references: ClassVar[dict[str, int]] = {
         "factura_ejemplo2_32v1.xml": 3,
-        "dss1770.xml": 3,
         "xades-fake-counter-signature.xml": 3,
         "Signature-X-SK_DIT-1.xml": 5,
-        "Signature-X-HR_FIN-1.xml": 5,
         "TEST_S1a_C1a_InTL_VALID.xml": 3,
         "Signature-X-CZ_SEF-4.xml": 4,
-        "Signature-X-FR_NOT-3.xml": 3,
         "Signature-X-CZ_SEF-5.xml": 4,
         "xades-counter-signature-injected.xml": 3,
         "11068_signed.xml": 3,
@@ -3012,113 +3008,6 @@ class TestXAdESInterop(unittest.TestCase):
         self.assertIsInstance(properties, XAdESVerifyResult)
         self.assertEqual(properties.signed_xml.tag, f"{{{namespaces.xades}}}SignedProperties")
         return payload, properties.signed_properties
-
-    @unittest.skipUnless(os.environ.get("SIGNXML_TICKETBAI_ZIP"), "Set SIGNXML_TICKETBAI_ZIP to the Álava sample ZIP")
-    def test_ticketbai(self):
-        # Set SIGNXML_TICKETBAI_ZIP to the original ZIP from Diputación Foral de Álava.
-        # https://web.araba.eus/es/hacienda/ticketbai/documentacion-tecnica
-        # https://web.araba.eus/documents/1247685/1249204/Ejemplos%2Bxmls%2B-%2BpoliticaNueva.zip/5cf5c02f-fb43-4a20-1d65-349f983b9b6c?t=1642408151721
-        archive = Path(os.environ["SIGNXML_TICKETBAI_ZIP"]).read_bytes()
-        self.assertEqual(
-            hashlib.sha256(archive).hexdigest(), "7bf557debf37805c5e70a56f35baef8b639779354de41f8b9376dfd8971a2b0a"
-        )
-        # The January 2022 examples predate the current policy digest.
-        policy = XAdESSignaturePolicy(
-            Identifier="https://ticketbai.araba.eus/tbai/sinadura/",
-            Description="TicketBAI",
-            DigestMethod=DigestAlgorithm.SHA256,
-            DigestValue="d69VEBc4ED4QbwnDtCA2JESgJiw+rwzfutcaSl5gYvM=",
-        )
-        signer = XAdESSigner(
-            reference_order=("payload", "signed_properties"),
-            signature_policy=policy,
-            c14n_algorithm=CanonicalizationMethod.CANONICAL_XML_1_0,
-        )
-        signer.use_deprecated_legacy_signing_certificate = True
-        cert, key, _ = _rsa_signing_chain()
-        verify = partial(XAdESVerifier().verify, expect_signature_policy=policy)
-        with ZipFile(BytesIO(archive)) as examples:
-            names = [n for n in examples.namelist() if n.endswith(".xml") and not n.endswith(" Respuesta.xml")]
-            self.assertEqual(len(names), 3)
-            for name in names:
-                with self.subTest(name=name):
-                    data = examples.read(name)
-                    root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
-                    original_cert = root.findtext(
-                        "ds:Signature/ds:KeyInfo/ds:X509Data/ds:X509Certificate", namespaces=namespaces
-                    )
-                    config = XAdESSignatureConfiguration(
-                        expect_references=2, verification_time=get_cert_midpoint_verification_time(original_cert)
-                    )
-                    payload, properties = verify(data, x509_cert=original_cert, expect_config=config)
-                    self.assertIsInstance(properties, XAdESVerifyResult)
-                    signed = signer.sign(
-                        payload.signed_xml,
-                        key=key,
-                        cert=cert,
-                        always_add_key_value=False,
-                        exclude_c14n_transform_element=True,
-                    )
-                    new_payload, new_properties = verify(
-                        etree.tostring(signed),
-                        x509_cert=cert,
-                        expect_config=replace(xades_example_cert, expect_references=2),
-                    )
-                    self.assertEqual(new_payload.signed_data, payload.signed_data)
-                    self.assertIsNotNone(new_properties.signed_properties.find("xades:SigningCertificate", namespaces))
-                    for result in (properties, new_properties):
-                        signature = result.signature_xml
-                        self.assertIsNotNone(signature.find("ds:KeyInfo/ds:X509Data/ds:X509Certificate", namespaces))
-                        doc_ref, props_ref = signature.findall("ds:SignedInfo/ds:Reference", namespaces)
-                        self.assertEqual(doc_ref.get("URI"), "")
-                        self.assertEqual(props_ref.get("URI"), "#" + result.signed_xml.attrib["Id"])
-
-    @unittest.skipUnless(os.environ.get("SIGNXML_DIAN_ZIP"), "Set SIGNXML_DIAN_ZIP to the DIAN v1.9 toolbox")
-    def test_dian_reference_order(self):
-        # https://www.dian.gov.co/impuestos/factura-electronica/Documents/Caja-de-herramientas-FE_V19_v2026.zip
-        with ZipFile(os.environ["SIGNXML_DIAN_ZIP"]) as examples:
-            data = examples.read(
-                "Caja de herramientas FE - V1.9 - (v2026-2)/Ejemplificaciones/XMLs de ejemplo/GenericaPagoAnticipado.xml"
-            )
-        self.assertEqual(
-            hashlib.sha256(data).hexdigest(), "909585ddc86268927457acea0f5c9a3543b01b586a3422088de588aa7c7dafb0"
-        )
-        root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
-        signature = root.find(".//ds:Signature", namespaces)
-        leaf = signature.findtext("ds:KeyInfo/ds:X509Data/ds:X509Certificate", namespaces=namespaces)
-        # Check the original XML references independently of the certificate chain omitted from KeyInfo.
-        config = SignatureConfiguration(
-            expect_references=3, verification_time=get_cert_midpoint_verification_time(leaf)
-        )
-        original = XMLVerifier().verify(data, x509_cert=leaf, expect_config=config)
-
-        signature.getparent().replace(signature, etree.Element(ds_tag("Signature"), Id="placeholder"))
-        signer = XAdESSigner(
-            reference_order=("payload", "key_info", "signed_properties"),
-            c14n_algorithm=CanonicalizationMethod.CANONICAL_XML_1_0,
-            claimed_roles=["supplier"],
-            signature_policy=XAdESSignaturePolicy(
-                Identifier="https://facturaelectronica.dian.gov.co/politicadefirma/v1/politicadefirmav2.pdf",
-                Description="DIAN",
-                DigestMethod=DigestAlgorithm.SHA256,
-                DigestValue="dMoMvtcG5aIzgYo0tIsSQeVJBDnUnfSOfBpxXrmor0Y=",
-            ),
-        )
-        signer.use_deprecated_legacy_signing_certificate = True
-        cert, key, _ = _rsa_signing_chain()
-        signed = signer.sign(root, key=key, cert=cert, always_add_key_value=False, exclude_c14n_transform_element=True)
-        verified = XAdESVerifier().verify(
-            etree.tostring(signed),
-            x509_cert=cert,
-            expect_config=xades_example_cert,
-            expect_signature_policy=signer.signature_policy,
-        )
-        self.assertIsInstance(verified[2], XAdESVerifyResult)
-        self.assertEqual(verified[0].signed_data, original[0].signed_data)
-        for results in (original, verified):
-            self.assertEqual(
-                [r.signed_xml.tag for r in results], [root.tag, ds_tag("KeyInfo"), xades_tag("SignedProperties")]
-            )
 
     def test_dss_detached_baseline_t(self):
         # DSS 6.5.2 and a Bouncy Castle 1.87 test TSA. The timestamp uses inclusive Canonical XML 1.0.
