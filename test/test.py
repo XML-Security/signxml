@@ -2307,6 +2307,15 @@ def _xades_signing_chain():
     return key, leaf, ca, root
 
 
+def _xades_key_info(*certificates):
+    key_info = etree.Element(ds_tag("KeyInfo"))
+    data = etree.SubElement(key_info, ds_tag("X509Data"))
+    for certificate in certificates:
+        der = certificate.public_bytes(serialization.Encoding.DER)
+        etree.SubElement(data, ds_tag("X509Certificate")).text = b64encode(der)
+    return key_info
+
+
 class TestXAdES(unittest.TestCase, LoadExampleKeys):
     expect_references: ClassVar[dict[str, int]] = {
         "factura_ejemplo2_32v1.xml": 3,
@@ -2356,29 +2365,6 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         )
         self.assertIsInstance(verify_results[1], XAdESVerifyResult)
         self.assertTrue(hasattr(verify_results[1], "signed_properties"))
-
-    def test_invalid_reference_order(self):
-        for order in (
-            None,
-            (),
-            ("payload",),
-            ("signed_properties", "key_info"),
-            ("payload", "signed_properties", "payload"),
-            ("payload", "signed_properties", "key_info", "key_info"),
-            ("payload", "signed_properties", "unknown"),
-            "payload",
-        ):
-            with self.subTest(order=order), self.assertRaisesRegex(InvalidInput, "reference_order"):
-                XAdESSigner(reference_order=order)
-
-    def test_reference_order_is_copied(self):
-        cert, key, _ = _rsa_signing_chain()
-        order = ["payload", "key_info", "signed_properties"]
-        signer = XAdESSigner(reference_order=order)
-        order.clear()
-        signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
-        results = XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert)
-        self.assertEqual([r.signed_xml.tag for r in results], ["Doc", ds_tag("KeyInfo"), xades_tag("SignedProperties")])
 
     def test_xades_eddsa_identifiers(self):
         keys = _eddsa_test_keys()
@@ -2619,9 +2605,11 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         pem = serialization.Encoding.PEM
         for legacy in (False, True):
             with self.subTest(legacy=legacy):
-                signer = XAdESSigner(additional_certificate_references=[ca, root.public_bytes(pem)])
+                signer = XAdESSigner()
                 signer.use_deprecated_legacy_signing_certificate = legacy
-                signed = signer.sign(etree.Element("Doc"), key=key, cert=[leaf])
+                signed = signer.sign(
+                    etree.Element("Doc"), key=key, cert=[leaf, ca, root], key_info=_xades_key_info(leaf)
+                )
                 (embedded,) = signed.findall(".//ds:X509Certificate", namespaces)
                 self.assertEqual(b64decode(embedded.text), leaf.public_bytes(serialization.Encoding.DER))
                 digests = signed.findall(".//xades:CertDigest/ds:DigestValue", namespaces)
@@ -2637,22 +2625,19 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
                         verify(additional_certificates=incomplete)
 
     def test_reference_only_signer_with_embedded_chain(self):
-        cert, key, ca = _rsa_signing_chain()
-        signed = XAdESSigner(additional_certificate_references=[]).sign(etree.Element("Doc"), key=key, cert=[cert, ca])
-        self.assertEqual(len(signed.findall(".//ds:X509Certificate", namespaces)), 2)
-        self.assertEqual(len(signed.findall(".//xades:CertDigest", namespaces)), 1)
-        XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert)
-
-    def test_replace_certificate_references_after_signer(self):
         key, leaf, ca, root = _xades_signing_chain()
-        signer = XAdESSigner(additional_certificate_references=[root])
-        signed = signer.sign(etree.Element("Doc"), key=key, cert=[leaf, ca])
-        embedded = signed.findall(".//ds:X509Certificate", namespaces)
-        self.assertEqual(
-            [b64decode(c.text) for c in embedded], [c.public_bytes(serialization.Encoding.DER) for c in (leaf, ca)]
+        signed = XAdESSigner().sign(
+            etree.Element("Doc"), key=key, cert=[leaf], key_info=_xades_key_info(leaf, ca, root)
         )
-        digests = signed.findall(".//xades:CertDigest/ds:DigestValue", namespaces)
-        self.assertEqual([b64decode(d.text) for d in digests], [c.fingerprint(hashes.SHA256()) for c in (leaf, root)])
+        self.assertEqual(len(signed.findall(".//ds:X509Certificate", namespaces)), 3)
+        self.assertEqual(len(signed.findall(".//xades:CertDigest", namespaces)), 1)
+        XAdESVerifier().verify(signed, x509_cert=leaf)
+
+    def test_additional_certificates_supplement_key_info(self):
+        key, leaf, ca, root = _xades_signing_chain()
+        signed = XAdESSigner().sign(
+            etree.Element("Doc"), key=key, cert=[leaf, ca, root], key_info=_xades_key_info(leaf, ca)
+        )
         XAdESVerifier().verify(signed, x509_cert=leaf, additional_certificates=[root])
 
     def test_additional_certificates_cannot_replace_the_signer(self):
@@ -2670,12 +2655,10 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
                 signed, x509_cert=cert, expect_config=xades_example_cert, additional_certificates=[ca]
             )
 
-    def test_invalid_certificate_references(self):
+    def test_invalid_additional_certificates(self):
         cert, key = self.load_example_keys()
         signed = XAdESSigner().sign(etree.Element("Doc"), key=key, cert=cert)
         for invalid in (b"bad PEM", [b"bad PEM"], [None]):
-            with self.assertRaises(InvalidInput):
-                XAdESSigner(additional_certificate_references=invalid)
             with self.assertRaises(InvalidInput):
                 XAdESVerifier().verify(
                     signed, x509_cert=cert, expect_config=xades_example_cert, additional_certificates=invalid
@@ -2841,33 +2824,19 @@ class TestXAdESTimestamps(unittest.TestCase):
                 verified = self.tsa.verifier.verify(token, message=self._timestamp_input(signed))
                 self.assertEqual(timestamp.gen_time, verified.gen_time)
 
-    def test_reference_order(self):
-        files = {"one.txt": b"one", "two.txt": b"two"}
-        groups = {
-            "payload": list(files.values()),
-            "signed_properties": [xades_tag("SignedProperties")],
-            "key_info": [ds_tag("KeyInfo")],
-        }
-        for names in (("payload", "signed_properties"), ("payload", "signed_properties", "key_info")):
-            for order in itertools.permutations(names):
-                with self.subTest(order=order):
-                    signer = self._signer(method=methods.detached, reference_order=order)
-                    signed = signer.sign(files, key=self.key, cert=[self.cert])
-                    expected = [item for name in order for item in groups[name]]
-                    config = XAdESSignatureConfiguration(expect_references=len(expected))
-                    results = self._verify(etree.tostring(signed), expect_config=config, uri_resolver=files.get)
-                    self.assertEqual(
-                        [r.signed_xml.tag if r.signed_xml is not None else r.signed_data for r in results], expected
-                    )
-                    (props,) = [r for r in results if isinstance(r, XAdESVerifyResult)]
-                    self.assertEqual(len(props.signature_timestamps), 1)
-                    self.assertIsNotNone(signed.find("ds:KeyInfo/ds:X509Data/ds:X509Certificate", namespaces))
-                    refs = signed.findall("ds:SignedInfo/ds:Reference", namespaces)
-                    formats = props.signed_xml.findall(".//xades:DataObjectFormat", namespaces)
-                    self.assertEqual(
-                        [fmt.get("ObjectReference") for fmt in formats],
-                        ["#" + ref.attrib["Id"] for ref in refs if ref.get("Type") is None],
-                    )
+    def test_timestamp_with_signed_properties_last(self):
+        def move_properties_last(sig_root, signing_settings):
+            signed_info = sig_root.find("ds:SignedInfo", namespaces)
+            _, properties, _ = signed_info.findall("ds:Reference", namespaces)
+            signed_info.append(properties)
+
+        signer = self._signer()
+        signer.signature_annotators.append(move_properties_last)
+        signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
+        payload, key_info, props = self._verify(etree.tostring(signed))
+        self.assertEqual(payload.signed_xml.tag, "Doc")
+        self.assertEqual(key_info.signed_xml.tag, ds_tag("KeyInfo"))
+        self.assertEqual(len(props.signature_timestamps), 1)
 
     def test_timestamp_verification_is_opt_in(self):
         plain = self._sign(timestamp_settings=None)
@@ -3083,8 +3052,8 @@ class TestXAdESTimestamps(unittest.TestCase):
         signed = self._signer().sign(etree.Element("Doc"), key=self.key, cert=[cert, ca])
         self.assertEqual(len(self._verify(signed, x509_cert=cert)[1].signature_timestamps), 1)
 
-        signed = self._signer(additional_certificate_references=[ca]).sign(
-            etree.Element("Doc"), key=self.key, cert=[cert]
+        signed = self._signer().sign(
+            etree.Element("Doc"), key=self.key, cert=[cert, ca], key_info=_xades_key_info(cert)
         )
         verified = self._verify(signed, x509_cert=cert, additional_certificates=[ca])
         self.assertEqual(len(verified[1].signature_timestamps), 1)
