@@ -53,6 +53,14 @@ def _check_baseline(signature: _Element, properties: _Element, certificate: x509
     certs = _one(props, "xades:SigningCertificateV2").findall(xades_tag("Cert"))
     if not certs or any("URI" in node.attrib for node in certs):
         raise InvalidInput("Expected SigningCertificateV2 certificate digests without URI attributes")
+    # Clause 5.2.2 reserves the first reference for the signing certificate.
+    # Later references can use different digest algorithms.
+    for cert in certs[1:]:
+        digest = _one(cert, "xades:CertDigest")
+        algorithm = DigestAlgorithm(_one(digest, "ds:DigestMethod").get("Algorithm"))
+        value = b64decode(_one(digest, "ds:DigestValue").text or "")
+        if value == certificate.fingerprint(algorithm.implementation()):
+            raise InvalidInput("Duplicate signing certificate reference in SigningCertificateV2")
     for legacy in ("SigningCertificate", "SignerRole", "SignatureProductionPlace"):
         if props.find(xades_tag(legacy)) is not None:
             raise InvalidInput(f"{legacy} is not allowed in XAdES B-T")
