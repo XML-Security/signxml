@@ -21,6 +21,7 @@ import datetime
 import os
 import secrets
 from base64 import b64decode, b64encode
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any, ClassVar, cast
@@ -105,8 +106,14 @@ class XAdESSignaturePolicy:
 
 @dataclass(frozen=True)
 class XAdESDataObjectFormat:
+    """Description and MIME type recorded in the signed properties for a referenced payload."""
+
     Description: str = "Default XAdES payload description"
     MimeType: str = "text/xml"
+
+
+_DEFAULT_DATA_OBJECT_FORMAT = XAdESDataObjectFormat()
+_BINARY_DATA_OBJECT_FORMAT = XAdESDataObjectFormat(MimeType="application/octet-stream")
 
 
 @dataclass(frozen=True)
@@ -144,10 +151,14 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         The signer pairs **SignerRoleV2** with **SigningCertificateV2** by default. Enabling
         ``use_deprecated_legacy_signing_certificate`` pairs **SignerRole** with **SigningCertificate**.
     :param data_object_format:
-        An :class:`XAdESDataObjectFormat` with the description and MIME type for each payload.
+        One :class:`XAdESDataObjectFormat` for all payloads or a mapping keyed by reference URI.
+        Unspecified formats default to ``application/octet-stream`` for bytes and streams and ``text/xml``
+        for XML elements.
         The signed **KeyInfo** has its own **DataObjectFormat** with MIME type ``application/xml``.
     :param xml_signer_args:
         Parameters to pass to the :class:`signxml.XMLSigner` constructor.
+
+    See `Signing files with detached XAdES signatures <#signing-files-with-detached-xades-signatures>`_.
     """
 
     use_deprecated_legacy_signing_certificate: bool = False
@@ -165,7 +176,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         self,
         signature_policy: XAdESSignaturePolicy | None = None,
         claimed_roles: list | None = None,
-        data_object_format: XAdESDataObjectFormat | None = None,
+        data_object_format: XAdESDataObjectFormat | Mapping[str, XAdESDataObjectFormat] | None = None,
         **xml_signer_args,
     ) -> None:
         super().__init__(**xml_signer_args)
@@ -185,9 +196,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         ]
         self.signature_policy = signature_policy
         self.claimed_roles = claimed_roles
-        if data_object_format is None:
-            data_object_format = XAdESDataObjectFormat()
-        self.data_object_format = data_object_format
+        self.data_object_format = _DEFAULT_DATA_OBJECT_FORMAT if data_object_format is None else data_object_format
         self.namespaces.update(xades=namespaces.xades)
 
     @_with_parent_signature(XMLSigner.sign)
@@ -336,6 +345,14 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     def add_data_object_format(self, signed_data_object_properties, sig_root, signing_settings: SigningSettings):
         signed_info = self._find(sig_root, "ds:SignedInfo")
         for reference in self._findall(signed_info, "ds:Reference"):
+            uri = reference.get("URI")
+            fmt = self.data_object_format
+            if isinstance(fmt, Mapping):
+                fmt = fmt.get(uri, _DEFAULT_DATA_OBJECT_FORMAT)
+            if fmt is _DEFAULT_DATA_OBJECT_FORMAT and uri in signing_settings.binary_reference_uris:
+                fmt = _BINARY_DATA_OBJECT_FORMAT
+            if not isinstance(fmt, XAdESDataObjectFormat):
+                raise InvalidInput(f"Expected XAdESDataObjectFormat for reference {uri}")
             if "Id" not in reference.attrib:
                 reference.set("Id", f"SignXMLReference{self._get_token()}")
             data_object_format = SubElement(
@@ -345,9 +362,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
                 ObjectReference=f"#{reference.get('Id')}",
             )
             description = SubElement(data_object_format, xades_tag("Description"), nsmap=self.namespaces)
-            description.text = self.data_object_format.Description
+            description.text = fmt.Description
             mime_type = SubElement(data_object_format, xades_tag("MimeType"), nsmap=self.namespaces)
-            mime_type.text = self.data_object_format.MimeType
+            mime_type.text = fmt.MimeType
 
 
 class XAdESVerifier(XAdESProcessor, XMLVerifier):

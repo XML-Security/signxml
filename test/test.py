@@ -14,6 +14,7 @@ from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
 from functools import cache, partial
 from glob import glob
+from io import BytesIO, StringIO
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import Mock
@@ -1728,6 +1729,138 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
         with self.assertRaisesRegex(InvalidInput, "Digest algorithm SHA1 forbidden by configuration"):
             verify(expect_config=SignatureConfiguration(signature_methods=signatures))
         verify(expect_config=SignatureConfiguration(signature_methods=signatures, digest_algorithms=digests))
+
+
+class TestDetachedFiles(unittest.TestCase, LoadExampleKeys):
+    def setUp(self):
+        self.cert, self.key = self.load_example_keys()
+
+    def test_byte_references(self):
+        files = {"report.pdf": b"%PDF-1.7\x00\xff", "data.xml": b"<Doc />\r\n", "empty.bin": b""}
+        signer = XMLSigner(method=methods.detached, digest_algorithm=DigestAlgorithm.SHA384)
+        signed = signer.sign(files, key=self.key, cert=self.cert)
+        references = signed.findall("ds:SignedInfo/ds:Reference", namespaces)
+        self.assertEqual([ref.get("URI") for ref in references], list(files))
+        for ref, data in zip(references, files.values()):
+            self.assertIsNone(ref.find("ds:Transforms", namespaces))
+            digest = b64decode(ref.findtext("ds:DigestValue", namespaces=namespaces))
+            self.assertEqual(digest, hashlib.sha384(data).digest())
+
+        config = replace(example_cert_config, expect_references=len(files))
+        verify = partial(XMLVerifier().verify, etree.tostring(signed), x509_cert=self.cert, expect_config=config)
+        results = verify(uri_resolver=files.get)
+        self.assertEqual([result.signed_data for result in results], list(files.values()))
+        with self.assertRaises(InvalidDigest):
+            verify(uri_resolver={**files, "data.xml": b"<Doc></Doc>"}.get)
+
+    def test_binary_stream(self):
+        class _ShortReads(BytesIO):
+            def read(self, size):
+                if size <= 0:
+                    raise AssertionError("Expected a bounded read")
+                return super().read(min(size, 3))
+
+        data = b"\x00\xffbinary data"
+        stream = _ShortReads(b"skip" + data)
+        stream.seek(4)
+        signed = XMLSigner(method=methods.detached).sign({"file.bin": stream}, key=self.key, cert=self.cert)
+        self.assertFalse(stream.closed)
+        self.assertEqual(stream.tell(), 4 + len(data))
+        result = XMLVerifier().verify(
+            signed, x509_cert=self.cert, expect_config=example_cert_config, uri_resolver={"file.bin": data}.get
+        )
+        self.assertEqual(result.signed_data, data)
+
+    def test_mixed_xml_and_bytes(self):
+        xml = b'<Doc b="2" a="1" />'
+        files = {"raw.xml": xml, "parsed.xml": etree.fromstring(xml)}
+        signed = XMLSigner(method=methods.detached).sign(files, key=self.key, cert=self.cert)
+        raw_ref, xml_ref = signed.findall("ds:SignedInfo/ds:Reference", namespaces)
+        self.assertIsNone(raw_ref.find("ds:Transforms", namespaces))
+        self.assertIsNotNone(xml_ref.find("ds:Transforms/ds:Transform", namespaces))
+        config = replace(example_cert_config, expect_references=2)
+        raw, parsed = XMLVerifier().verify(signed, x509_cert=self.cert, expect_config=config, uri_resolver=files.get)
+        self.assertEqual(raw.signed_data, xml)
+        self.assertEqual(parsed.signed_data, b'<Doc a="1" b="2"></Doc>')
+
+    def test_file_with_signature_properties(self):
+        with tempfile.NamedTemporaryFile() as stream:
+            stream.write(b"data")
+            stream.seek(0)
+            signed = XMLSigner(method=methods.detached).sign(
+                {"file.bin": stream},
+                key=self.key,
+                cert=self.cert,
+                signature_properties=etree.Element("{urn:example}Property"),
+            )
+        file, props = XMLVerifier().verify(
+            signed,
+            x509_cert=self.cert,
+            uri_resolver={"file.bin": b"data"}.get,
+            expect_config=replace(example_cert_config, expect_references=2),
+        )
+        self.assertEqual(file.signed_data, b"data")
+        self.assertIsNotNone(props.signed_xml.find(".//{urn:example}Property"))
+
+    def test_invalid_file_inputs(self):
+        signer = XMLSigner(method=methods.detached)
+        blocked = Mock(spec=BytesIO)
+        blocked.read.side_effect = [b"partial", None]
+        for files in (
+            {},
+            {"": b"data"},
+            {" ": b"data"},
+            {"#id": b"data"},
+            {1: b"data"},
+            {"file": "text"},
+            {"file": StringIO("text")},
+            {"file": blocked},
+            {"file": Path("file")},
+        ):
+            with self.subTest(files=files), self.assertRaises(InvalidInput):
+                signer.sign(files, key=self.key)
+        with self.assertRaises(InvalidInput):
+            signer.sign({"file": b"data"}, key=self.key, reference_uri="other")
+        for method in (methods.enveloped, methods.enveloping):
+            with self.subTest(method=method), self.assertRaises(InvalidInput):
+                XMLSigner(method=method).sign({"file": b"data"}, key=self.key)
+
+    def test_xades_file_formats(self):
+        files = {"report.pdf": b"%PDF-1.7", "scan.jpg": b"\xff\xd8\xff", "doc.xml": etree.Element("Doc")}
+        formats = {
+            "scan.jpg": XAdESDataObjectFormat(Description="Scan", MimeType="image/jpeg"),
+            "report.pdf": XAdESDataObjectFormat(Description="Report", MimeType="application/pdf"),
+        }
+        for metadata, expected in (
+            (None, ["application/octet-stream", "application/octet-stream", "text/xml"]),
+            (XAdESDataObjectFormat(MimeType="text/plain"), ["text/plain"] * 3),
+            (formats, ["application/pdf", "image/jpeg", "text/xml"]),
+        ):
+            with self.subTest(metadata=metadata):
+                signer = XAdESSigner(method=methods.detached, data_object_format=metadata)
+                signed = signer.sign(
+                    {**files, "scan.jpg": BytesIO(files["scan.jpg"])},
+                    key=self.key,
+                    cert=self.cert,
+                    exclude_c14n_transform_element=True,
+                )
+                config = replace(xades_example_cert, expect_references=len(files) + 2)
+                results = XAdESVerifier().verify(
+                    etree.tostring(signed), x509_cert=self.cert, expect_config=config, uri_resolver=files.get
+                )
+                self.assertEqual(results[0].signed_data, files["report.pdf"])
+                self.assertEqual(results[1].signed_data, files["scan.jpg"])
+                props, key_info = results[-2:]
+                self.assertIsInstance(props, XAdESVerifyResult)
+                self.assertEqual(key_info.signed_xml.tag, ds_tag("KeyInfo"))
+                nodes = props.signed_xml.findall("xades:SignedDataObjectProperties/xades:DataObjectFormat", namespaces)
+                mime_types = [node.findtext("xades:MimeType", namespaces=namespaces) for node in nodes]
+                self.assertEqual(mime_types, [*expected, "application/xml"])
+                *payload_refs, _, key_ref = signed.findall("ds:SignedInfo/ds:Reference", namespaces)
+                self.assertEqual(
+                    [node.get("ObjectReference") for node in nodes],
+                    ["#" + ref.attrib["Id"] for ref in [*payload_refs, key_ref]],
+                )
 
 
 class TestEdDSA(unittest.TestCase):

@@ -244,12 +244,56 @@ generate, pass the ``method`` argument to ``sign()``:
     signed_root = XMLSigner(method=signxml.methods.detached).sign(root, key=key, cert=cert)
     verified_data = XMLVerifier().verify(signed_root).signed_xml
 
-For detached signatures, the code above will use the ``Id`` or ``ID`` attribute of ``root`` to generate a relative URI
-(``<Reference URI="#value"``). You can also override the value of ``URI`` by passing a ``reference_uri`` argument to
-``sign()``. To verify a detached signature that refers to an external entity, pass a callable resolver in
-``XMLVerifier().verify(data, uri_resolver=...)``.
+Signing files using the detached method
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+To sign a file, pass a mapping from its reference URI to its contents. SignXML puts the URI and the digest
+in the signature. The file stays separate.
 
-See the `API documentation <https://xml-security.github.io/signxml/#id5>`_ for more details.
+.. code-block:: python
+
+    from pathlib import Path
+    from signxml import SignatureConfiguration, XMLSigner, XMLVerifier, methods
+
+    signer = XMLSigner(method=methods.detached)
+    pdf_bytes = Path("report.pdf").read_bytes()
+    signature = signer.sign({"report.pdf": pdf_bytes}, key=key, cert=cert)
+
+For large files, pass an open binary stream. SignXML reads it in chunks from its current position to the end
+and leaves it open.
+
+.. code-block:: python
+
+    with open("report.pdf", "rb") as report:
+        signature = signer.sign({"report.pdf": report}, key=key, cert=cert)
+
+To cover several files with one signature, add an entry for each file. SignXML signs bytes as supplied, even
+if they contain XML. Pass an lxml element to canonicalize the XML before signing.
+
+.. code-block:: python
+
+    from lxml import etree
+
+    files = {
+        "report.pdf": pdf_bytes,
+        "photo.jpg": Path("photo.jpg").read_bytes(),
+        "invoice.xml": etree.parse("invoice.xml").getroot(),
+    }
+    signature = signer.sign(files, key=key, cert=cert)
+
+To verify, supply a resolver that returns bytes or an XML element for each expected URI. Using ``files.get``
+limits lookups to files you provide. SignXML never opens a path or fetches a URL from the signature.
+
+.. code-block:: python
+
+    results = XMLVerifier().verify(
+        signature,
+        x509_cert=cert,
+        uri_resolver=files.get,
+        expect_config=SignatureConfiguration(expect_references=len(files)),
+    )
+
+Each result contains the signed bytes in ``signed_data``. Results follow the reference order in the signature.
+If you require a particular set of files, check the signed reference URIs as well as the count.
 
 
 XML representation details: Configuring namespace prefixes and whitespace
@@ -340,6 +384,39 @@ without a separate ``KeyInfo`` reference, set the expected count to two.
 
 Results follow the reference order in ``SignedInfo``, which varies by signer. Identify the signed XML payload
 by its expected element name and namespace.
+
+Signing files with detached XAdES signatures
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+``XAdESSigner`` accepts the same file mapping as ``XMLSigner``. To describe each file separately, pass
+a mapping keyed by the same URIs to ``data_object_format``. The defaults are ``application/octet-stream``
+for bytes and binary streams and ``text/xml`` for XML elements.
+
+.. code-block:: python
+
+    from pathlib import Path
+    from signxml import methods
+    from signxml.xades import XAdESDataObjectFormat, XAdESSignatureConfiguration, XAdESSigner, XAdESVerifier
+
+    files = {
+        "report.pdf": Path("report.pdf").read_bytes(),
+        "photo.jpg": Path("photo.jpg").read_bytes(),
+    }
+    signer = XAdESSigner(
+        method=methods.detached,
+        data_object_format={
+            "report.pdf": XAdESDataObjectFormat(MimeType="application/pdf"),
+            "photo.jpg": XAdESDataObjectFormat(MimeType="image/jpeg"),
+        },
+    )
+    signature = signer.sign(files, key=key, cert=cert)
+
+    # SignXML also signs SignedProperties and KeyInfo.
+    results = XAdESVerifier().verify(
+        signature,
+        x509_cert=cert,
+        uri_resolver=files.get,
+        expect_config=XAdESSignatureConfiguration(expect_references=len(files) + 2),
+    )
 
 XPath signature exclusions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^

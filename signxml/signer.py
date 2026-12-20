@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from io import TextIOBase
 from typing import Optional, cast
 
 from cryptography import x509
@@ -38,6 +40,14 @@ from .util import (
     namespaces,
     strip_pem_header,
 )
+
+
+def _is_binary_stream(value) -> bool:
+    # File wrappers can delegate read() without inheriting from an io base class.
+    try:
+        return callable(value.read) and not isinstance(value, TextIOBase)
+    except AttributeError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -179,8 +189,13 @@ class XMLSigner(XMLSignatureProcessor):
         """
         Sign the data and return the root element of the resulting XML tree.
 
-        :param data: Data to sign
-        :type data: String, file-like object, or XML ElementTree Element API compatible object
+        :param data:
+            XML to sign. For ``methods.detached``, you can also pass a nonempty mapping from external
+            URI to bytes, a blocking binary stream, or an lxml element. Each entry produces one reference
+            in iteration order. The keys supply the reference URIs, so omit ``reference_uri``.
+            SignXML hashes bytes as supplied and reads streams in chunks from their current position
+            to EOF, leaving them open. Pass an element to canonicalize XML before hashing it.
+            See `Signing files using the detached method <#signing-files-using-the-detached-method>`_.
         :param key:
             Key to be used for signing. For RSA, DSA, ECDSA, EdDSA, or ML-DSA, supply a PEM-formatted private key
             or the corresponding cryptography private-key object. When signing with a
@@ -230,8 +245,8 @@ class XMLSigner(XMLSignatureProcessor):
             c14n algorithm is fixed, and the specification forbids mentioning the algorithm.
 
         :returns:
-            A :class:`lxml.etree._Element` object representing the root of the XML tree containing the signature and
-            the payload data.
+            A :class:`lxml.etree._Element` representing the signed document for an enveloped signature
+            or the signature element for a detached or enveloping signature.
 
         To specify the location of an enveloped signature within **data**, insert a
         ``<ds:Signature Id="placeholder"></ds:Signature>`` element in **data** (where
@@ -283,7 +298,7 @@ class XMLSigner(XMLSignatureProcessor):
                 if expected_key_type is None and isinstance(signing_settings.key, tuple(_private_key_types.values())):
                     raise InvalidInput(f"Signature method {self.sign_alg.name} is incompatible with the private key")
 
-        sig_root, doc_root, c14n_inputs, references = self._unpack(data, input_references)
+        sig_root, doc_root, c14n_inputs, references = self._unpack(data, input_references, signing_settings)
 
         if self.construction_method == SignatureConstructionMethod.detached and signature_properties is not None:
             references.append(SignatureReference(URI="#prop"))
@@ -427,8 +442,30 @@ class XMLSigner(XMLSignatureProcessor):
             new_references.append(replace(reference, URI=uri))
         return c14n_inputs, new_references
 
-    def _unpack(self, data, references: list[SignatureReference]):
+    def _unpack(self, data, references: list[SignatureReference] | None, signing_settings: SigningSettings):
         sig_root = Element(self._ds_tag("Signature"), nsmap=self.namespaces)
+        if isinstance(data, Mapping):
+            if self.construction_method != SignatureConstructionMethod.detached:
+                raise InvalidInput("A mapping of files requires a detached signature")
+            if references is not None:
+                raise InvalidInput("Omit reference_uri when the data mapping supplies the URIs")
+            if not data:
+                raise InvalidInput("Provide at least one file to sign")
+            references = []
+            payloads = []
+            for uri, payload in data.items():
+                if not isinstance(uri, str) or not uri or uri != uri.strip() or uri.startswith("#"):
+                    raise InvalidInput("Each file requires a nonempty external URI")
+                if isinstance(payload, _Element):
+                    payload = self.get_root(payload)
+                elif isinstance(payload, bytes) or _is_binary_stream(payload):
+                    signing_settings.binary_reference_uris.add(uri)
+                else:
+                    raise InvalidInput("Expected bytes, a binary stream, or an XML element")
+                references.append(SignatureReference(URI=uri))
+                payloads.append(payload)
+            return sig_root, None, payloads, references
+
         if self.construction_method == SignatureConstructionMethod.enveloped:
             if isinstance(data, (str, bytes)):
                 raise InvalidInput("When using enveloped signature, **data** must be an XML element")
@@ -513,27 +550,31 @@ class XMLSigner(XMLSignatureProcessor):
             )
             context.text = b64encode(self.signature_context).decode()
         for i, reference in enumerate(references):
-            if reference.c14n_method is None:
-                reference = replace(reference, c14n_method=self.c14n_alg)
-            if reference.inclusive_ns_prefixes is None:
-                reference = replace(reference, inclusive_ns_prefixes=inclusive_ns_prefixes)
             reference_node = SubElement(signed_info, self._ds_tag("Reference"), URI=reference.URI)
-            transforms = SubElement(reference_node, self._ds_tag("Transforms"))
-            self._build_transforms_for_reference(
-                transforms_node=transforms,
-                reference=reference,
-                exclude_c14n_transform_element=exclude_c14n_transform_element,
-            )
+            payload = c14n_inputs[i]
+            if isinstance(payload, _Element):
+                if reference.c14n_method is None:
+                    reference = replace(reference, c14n_method=self.c14n_alg)
+                if reference.inclusive_ns_prefixes is None:
+                    reference = replace(reference, inclusive_ns_prefixes=inclusive_ns_prefixes)
+                if (
+                    not exclude_c14n_transform_element
+                    or self.construction_method == SignatureConstructionMethod.enveloped
+                ):
+                    self._build_transforms_for_reference(
+                        transforms_node=SubElement(reference_node, self._ds_tag("Transforms")),
+                        reference=reference,
+                        exclude_c14n_transform_element=exclude_c14n_transform_element,
+                    )
+                if (reference.URI == "" or reference.URI.startswith("#")) and list(payload.iter(Comment)):
+                    payload = deepcopy(payload)
+                    strip_tags(payload, Comment)
+                payload = self._c14n(
+                    payload, algorithm=reference.c14n_method, inclusive_ns_prefixes=reference.inclusive_ns_prefixes
+                )
             SubElement(reference_node, self._ds_tag("DigestMethod"), Algorithm=self.digest_alg.value)
             digest_value = SubElement(reference_node, self._ds_tag("DigestValue"))
-            payload = c14n_inputs[i]
-            if (reference.URI == "" or reference.URI.startswith("#")) and list(payload.iter(Comment)):
-                payload = deepcopy(payload)
-                strip_tags(payload, Comment)
-            payload_c14n = self._c14n(
-                payload, algorithm=reference.c14n_method, inclusive_ns_prefixes=reference.inclusive_ns_prefixes
-            )
-            digest = self._get_digest(payload_c14n, algorithm=self.digest_alg)
+            digest = self._get_digest(payload, algorithm=self.digest_alg)
             digest_value.text = b64encode(digest).decode()
         signature_value = SubElement(sig_root, self._ds_tag("SignatureValue"))
         return signed_info, signature_value

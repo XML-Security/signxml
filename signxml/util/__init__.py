@@ -11,7 +11,7 @@ import re
 import struct
 import textwrap
 from base64 import b64decode, b64encode
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import certifi
@@ -74,6 +74,8 @@ class SigningSettings:
     key_info: Any
     always_add_key_value: bool
     cert_chain: list | None
+    binary_reference_uris: set[str] = field(default_factory=set)
+    """URIs whose payloads were supplied as bytes or binary streams."""
 
 
 def ensure_bytes(x, encoding="utf-8", none_ok=False):
