@@ -239,18 +239,10 @@ The XML Signature specification defines three ways to compose a signature with t
 detached, and enveloping signature. Enveloped is the default method. To specify the type of signature that you want to
 generate, pass the ``method`` argument to ``sign()``:
 
-For a detached signature over an XML element, SignXML uses the element's ``Id`` or ``ID`` to form a reference
-such as ``#report``. You can also pass ``reference_uri`` to ``sign()`` to select an element by ID.
-
 .. code-block:: python
 
-    from lxml import etree
-    from signxml import XMLSigner, XMLVerifier, methods
-
-    document = etree.fromstring(b'<Document><Report Id="report"/></Document>')
-    signature = XMLSigner(method=methods.detached).sign(document[0], key=key, cert=cert)
-    document.append(signature)
-    verified_data = XMLVerifier().verify(document, x509_cert=cert).signed_xml
+    signed_root = XMLSigner(method=signxml.methods.detached).sign(root, key=key, cert=cert)
+    verified_data = XMLVerifier().verify(signed_root).signed_xml
 
 Signing files using the detached method
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
