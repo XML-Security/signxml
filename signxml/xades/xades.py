@@ -21,7 +21,7 @@ import datetime
 import os
 import secrets
 from base64 import b64decode, b64encode
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
@@ -81,9 +81,9 @@ class XAdESSignatureConfiguration(SignatureConfiguration):
 
     expect_references: int | bool = 3
     """
-    By default, XAdES signatures carry 3 references (the original data reference, the KeyInfo (X.509 certificate)
-    reference, and the signed properties reference). Signatures can carry more references if more data or extensions
-    are present. Specify the expected number of references here.
+    The default count of three covers one payload, **SignedProperties** and **KeyInfo**.
+    Count each payload separately and include **KeyInfo** only when referenced.
+    This checks the count only. Results follow the reference order in **SignedInfo**.
     """
 
     allow_xpath_signature_exclusion: bool = False
@@ -196,7 +196,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         data_object_format: XAdESDataObjectFormat | Mapping[str, XAdESDataObjectFormat] | None = None,
         *,
         timestamp_settings: tsp_client.SigningSettings | None = None,
-        reference_order: tuple[Literal["payload", "signed_properties", "key_info"], ...] = (
+        reference_order: Sequence[Literal["payload", "signed_properties", "key_info"]] = (
             "payload",
             "signed_properties",
             "key_info",
@@ -222,14 +222,16 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         self.claimed_roles = claimed_roles
         self.timestamp_settings = timestamp_settings
         self.data_object_format = _DEFAULT_DATA_OBJECT_FORMAT if data_object_format is None else data_object_format
+        if not isinstance(reference_order, Sequence) or isinstance(reference_order, (str, bytes)):
+            raise InvalidInput("Expected a sequence of reference groups in reference_order")
+        order = tuple(reference_order)
         if (
-            not isinstance(reference_order, tuple)
-            or reference_order.count("payload") != 1
-            or reference_order.count("signed_properties") != 1
-            or len(reference_order) != (3 if "key_info" in reference_order else 2)
+            order.count("payload") != 1
+            or order.count("signed_properties") != 1
+            or len(order) != (3 if "key_info" in order else 2)
         ):
             raise InvalidInput("Expected payload, signed_properties and optional key_info once each in reference_order")
-        self._reference_order = reference_order
+        self._reference_order = order
         self.namespaces.update(xades=namespaces.xades)
 
     @_with_parent_signature(XMLSigner.sign)

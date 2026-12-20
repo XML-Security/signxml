@@ -2349,6 +2349,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
 
     def test_invalid_reference_order(self):
         for order in (
+            None,
             (),
             ("payload",),
             ("signed_properties", "key_info"),
@@ -2359,6 +2360,15 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         ):
             with self.subTest(order=order), self.assertRaisesRegex(InvalidInput, "reference_order"):
                 XAdESSigner(reference_order=order)
+
+    def test_reference_order_is_copied(self):
+        cert, key, _ = _rsa_signing_chain()
+        order = ["payload", "key_info", "signed_properties"]
+        signer = XAdESSigner(reference_order=order)
+        order.clear()
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
+        results = XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert)
+        self.assertEqual([r.signed_xml.tag for r in results], ["Doc", ds_tag("KeyInfo"), xades_tag("SignedProperties")])
 
     def test_xades_eddsa_identifiers(self):
         keys = _eddsa_test_keys()
