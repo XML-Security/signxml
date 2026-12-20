@@ -28,21 +28,36 @@ signatures, respectively. See `XAdES Signatures <#xades-signatures>`_ for exampl
 XAdES B-T signature timestamps
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Pass ``timestamp_settings`` to request an RFC 3161 timestamp from a time-stamp authority (TSA).
+**Signing with a timestamp**
+
+When you pass ``timestamp_settings`` to ``XAdESSigner``, each call to ``sign()`` requests an RFC 3161
+timestamp from the configured time-stamp authority (TSA) after computing the signature.
 `tsp-client <https://pyauth.github.io/tsp-client/>`_ sends the digest of the canonicalized
 ``ds:SignatureValue`` element and verifies the response before SignXML embeds the token.
-The signed document stays local.
+The document stays local. Without ``timestamp_settings``, ``sign()`` makes no request to a TSA.
 
 .. code-block:: python
 
     import tsp_client
-    from signxml.xades import XAdESSigner, XAdESVerifier, XAdESVerifyResult
+    from signxml.xades import XAdESSigner
 
-    tsa = tsp_client.TSPVerifier(ca_pem_file=tsa_roots)
-    settings = tsp_client.SigningSettings(tsp_server=tsa_url, verifier=tsa)
+    tsa_verifier = tsp_client.TSPVerifier(ca_pem_file=tsa_roots)
+    settings = tsp_client.SigningSettings(tsp_server=tsa_url, verifier=tsa_verifier)
     signed = XAdESSigner(timestamp_settings=settings).sign(root, key=key, cert=cert)
 
-    results = XAdESVerifier().verify(signed, x509_cert=cert, timestamp_verifier=tsa)
+**Verifying timestamps offline**
+
+With ``timestamp_verifier``, ``XAdESVerifier.verify()`` checks each embedded signature timestamp
+against the trusted TSA certificates in ``tsa_roots`` and fails if none are present.
+``verify()`` makes no network requests to the TSA. Without ``timestamp_verifier``, it ignores timestamps.
+
+.. code-block:: python
+
+    import tsp_client
+    from signxml.xades import XAdESVerifier, XAdESVerifyResult
+
+    tsa_verifier = tsp_client.TSPVerifier(ca_pem_file=tsa_roots)
+    results = XAdESVerifier().verify(signed, x509_cert=trusted_cert, timestamp_verifier=tsa_verifier)
     properties = next(result for result in results if isinstance(result, XAdESVerifyResult))
     for timestamp in properties.signature_timestamps:
         print(timestamp.gen_time)
