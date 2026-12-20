@@ -292,7 +292,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             signed_data_object_properties.insert(0 if key_first else len(formats), key_info_format)
 
         references["signed_properties"] = [self._build_reference(signed_properties, Type=self._signed_properties_type)]
-        # lxml moves the existing payload references as a group.
+        # lxml moves existing Reference elements when appended, so this also reorders the payload references.
         for name in self._reference_order:
             signed_info.extend(references[name])
         if self.timestamp_settings is not None:
