@@ -2769,6 +2769,41 @@ class TestXAdESTimestamps(unittest.TestCase):
         with self.assertRaisesRegex(InvalidInput, "QualifyingProperties"):
             self._verify(signed, validate_schema=False)
 
+    def test_legacy_unsigned_properties_rejected_only_for_baseline_t(self):
+        legacy = etree.parse(str(Path(__file__).parent / "xades" / "document.signed.c.xml"))
+        refs = legacy.find(".//xades:CompleteCertificateRefs", namespaces)
+        stamp = legacy.find(".//xades:SignatureTimeStamp", namespaces)
+        for name, source in (
+            ("CompleteCertificateRefs", refs),
+            ("AttributeCertificateRefs", refs),
+            ("SigAndRefsTimeStamp", stamp),
+            ("RefsOnlyTimeStamp", stamp),
+            ("ArchiveTimeStamp", stamp),
+        ):
+            with self.subTest(name=name):
+                signed = self._sign()
+                prop = deepcopy(source)
+                prop.tag = xades_tag(name)
+                signed.find(".//xades:UnsignedSignatureProperties", namespaces).append(prop)
+                XAdESVerifier().verify(signed, x509_cert=self.cert)
+                with self.assertRaisesRegex(InvalidInput, name):
+                    self._verify(signed)
+
+    def test_timestamp_allows_newer_unsigned_properties(self):
+        signed = self._sign()
+        props = signed.find(".//xades:UnsignedSignatureProperties", namespaces)
+        extended = etree.parse(str(Path(__file__).parent / "xades" / "xades-x-level-v2.xml"))
+        for name in (
+            "xades141:CompleteCertificateRefsV2",
+            "xades:CompleteRevocationRefs",
+            "xades141:SigAndRefsTimeStampV2",
+        ):
+            props.append(extended.find(f".//{name}", namespaces))
+        archive = deepcopy(props.find(xades_tag("SignatureTimeStamp")))
+        archive.tag = f"{{{namespaces.xades141}}}ArchiveTimeStamp"
+        props.append(archive)
+        self.assertEqual(len(self._verify(signed)[1].signature_timestamps), 1)
+
     def test_all_timestamps_must_match(self):
         signed = self._sign()
         first = signed.find(".//xades:SignatureTimeStamp", namespaces)

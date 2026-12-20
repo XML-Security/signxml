@@ -158,6 +158,16 @@ def _verify_timestamps(
     qualifying = _check_baseline(signature, properties, certificate)
     unsigned = _one(qualifying, "xades:UnsignedProperties")
     props = _one(unsigned, "xades:UnsignedSignatureProperties")
+    # EN 319 132-1, table 2 prohibits these properties in the v1.3.2 namespace only.
+    for legacy in (
+        "CompleteCertificateRefs",
+        "AttributeCertificateRefs",
+        "SigAndRefsTimeStamp",
+        "RefsOnlyTimeStamp",
+        "ArchiveTimeStamp",
+    ):
+        if props.find(xades_tag(legacy)) is not None:
+            raise InvalidInput(f"{legacy} is not allowed in XAdES B-T")
     stamps = props.findall(xades_tag("SignatureTimeStamp"))
     if not stamps:
         raise InvalidInput("Expected at least one SignatureTimeStamp")
