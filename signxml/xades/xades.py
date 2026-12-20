@@ -81,9 +81,9 @@ class XAdESSignatureConfiguration(SignatureConfiguration):
 
     expect_references: int | bool = 3
     """
-    The default count of three covers one payload, **SignedProperties** and **KeyInfo**.
-    Count each payload separately and include **KeyInfo** only when referenced.
-    This checks the count only. Results follow the reference order in **SignedInfo**.
+    By default, XAdES signatures carry 3 references (the original data reference, the KeyInfo (X.509 certificate)
+    reference, and the signed properties reference). Signatures can carry more references if more data or extensions
+    are present. Specify the expected number of references here.
     """
 
     allow_xpath_signature_exclusion: bool = False
