@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from base64 import b64decode
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, cast
 from warnings import warn
@@ -140,6 +140,8 @@ class VerifyResult:
 
     signature_key: bytes
     "The cryptographic key that was used to verify the signature, in PEM format (for asymmetric keys) or raw secret bytes (for HMAC keys)"
+
+    _signing_cert_chain: tuple[x509.Certificate, ...] = field(default=(), kw_only=True, repr=False, compare=False)
 
 
 class XMLVerifier(XMLSignatureProcessor):
@@ -606,6 +608,7 @@ class XMLVerifier(XMLSignatureProcessor):
             signed_info, algorithm=c14n_algorithm, inclusive_ns_prefixes=inclusive_ns_prefixes
         )
 
+        signing_cert_chain: tuple[x509.Certificate, ...] = ()
         if x509_data is not None or self.config.require_x509:
             if self.x509_cert is None:
                 if x509_data is None:
@@ -638,6 +641,9 @@ class XMLVerifier(XMLSignatureProcessor):
                     ca_pem_file=ca_pem_file, ee_policy=ee_policy, ca_policy=ca_policy
                 )
 
+                # A custom verifier may return only the leaf, or reuse a verifier across calls.
+                if isinstance(cert_verifier, X509CertChainVerifier):
+                    cert_verifier._verified_chain = ()
                 try:
                     signing_cert = cert_verifier.verify(cert_chain)
                 except InvalidCertificate as exc:
@@ -645,6 +651,8 @@ class XMLVerifier(XMLSignatureProcessor):
                         for index, cert in enumerate(cert_chain):
                             self._check_cert_validity(cert, f"{cert_chain_source} certificate at index {index}")
                     raise
+                if isinstance(cert_verifier, X509CertChainVerifier):
+                    signing_cert_chain = cert_verifier._verified_chain
                 signing_cert_source = f"verified {cert_chain_source} signing certificate"
             elif isinstance(self.x509_cert, x509.Certificate):
                 signing_cert = self.x509_cert
@@ -654,6 +662,8 @@ class XMLVerifier(XMLSignatureProcessor):
                 signing_cert_source = "provided x509_cert"
 
             self._check_cert_validity(signing_cert, signing_cert_source)
+            if not signing_cert_chain or signing_cert_chain[0] != signing_cert:
+                signing_cert_chain = (signing_cert,)
 
             if cert_subject_name is not None:
                 cn_oid = x509.oid.NameOID.COMMON_NAME
@@ -711,7 +721,14 @@ class XMLVerifier(XMLSignatureProcessor):
             root_to_verify = self._fromstring(self._tostring(root)) if len(references) > 1 else root
             verify_results.append(
                 self._verify_reference(
-                    reference, idx, root_to_verify, uri_resolver, c14n_algorithm, signature, key_used
+                    reference,
+                    idx,
+                    root_to_verify,
+                    uri_resolver,
+                    c14n_algorithm,
+                    signature,
+                    key_used,
+                    signing_cert_chain,
                 )
             )
 
@@ -734,6 +751,7 @@ class XMLVerifier(XMLSignatureProcessor):
         c14n_algorithm,
         signature,
         signature_key_used,
+        signing_cert_chain: tuple[x509.Certificate, ...],
     ):
         signature_ref = self._get_signature(root)
         transforms = self._find(reference, "Transforms", require=False)
@@ -770,7 +788,13 @@ class XMLVerifier(XMLSignatureProcessor):
             signature_key = signature_key_used
         else:
             signature_key = signature_key_used.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
-        return VerifyResult(payload_c14n, payload_c14n_xml, signature, signature_key=signature_key)
+        return VerifyResult(
+            payload_c14n,
+            payload_c14n_xml,
+            signature,
+            signature_key=signature_key,
+            _signing_cert_chain=signing_cert_chain,
+        )
 
     def validate_schema(self, signature):
         last_exception = None

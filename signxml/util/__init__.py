@@ -288,9 +288,12 @@ class X509CertChainVerifier:
     def verifier(self):
         return self.builder.build_client_verifier()
 
+    _verified_chain: tuple[x509.Certificate, ...] = ()
+
     def _do_verify(self, cert_chain):
         leaf, intermediates = cert_chain[0], cert_chain[1:]
         result = self.verifier.verify(leaf=leaf, intermediates=intermediates)
+        self._verified_chain = tuple(result.chain)
         return result.chain[0]
 
     def verify(self, cert_chain):

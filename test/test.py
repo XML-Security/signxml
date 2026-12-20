@@ -51,7 +51,7 @@ from signxml import (
     namespaces,
     processor,
 )
-from signxml.util import SigningSettings, ds_tag, xades_tag
+from signxml.util import SigningSettings, X509CertChainVerifier, ds_tag, xades_tag
 from signxml.xades import (
     XAdESDataObjectFormat,
     XAdESSignatureConfiguration,
@@ -2623,6 +2623,96 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         self.assertEqual(len(signed.findall(".//xades:CertDigest", namespaces)), 1)
         XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert)
 
+    def _ca_pem_file(self, *certificates):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        bundle = Path(directory.name) / "ca.pem"
+        bundle.write_bytes(b"".join(cert.public_bytes(serialization.Encoding.PEM) for cert in certificates))
+        return str(bundle)
+
+    def test_certificate_references_from_verified_path(self):
+        key, leaf, ca, root = _xades_signing_chain()
+        signer = XAdESSigner(additional_certificate_references=[ca, root])
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=[leaf, ca])
+        verifier = XAdESVerifier()
+        bundle = self._ca_pem_file(root)
+        verifier.verify(signed, ca_pem_file=bundle)
+        # Pinning the leaf does not build a path, even on the same verifier with the same CA file.
+        with self.assertRaises(InvalidDigest):
+            verifier.verify(signed, x509_cert=leaf, ca_pem_file=bundle)
+
+        # A CA in the trust store outside the validated path cannot supply a missing reference.
+        other = _test_certificate(ec.generate_private_key(ec.SECP256R1()), "Other root", ca=True)
+        bundle = self._ca_pem_file(root, other)
+        signed = XAdESSigner(additional_certificate_references=[other]).sign(
+            etree.Element("Doc"), key=key, cert=[leaf, ca]
+        )
+        with self.assertRaises(InvalidDigest):
+            verifier.verify(signed, ca_pem_file=bundle)
+        verifier.verify(signed, ca_pem_file=bundle, additional_certificates=[other])
+
+    def test_certificate_references_from_resolver(self):
+        key, leaf, ca, root = _xades_signing_chain()
+        key_info = etree.Element(ds_tag("KeyInfo"))
+        serial = etree.SubElement(etree.SubElement(key_info, ds_tag("X509Data")), ds_tag("X509IssuerSerial"))
+        etree.SubElement(serial, ds_tag("X509IssuerName")).text = leaf.issuer.rfc4514_string()
+        etree.SubElement(serial, ds_tag("X509SerialNumber")).text = str(leaf.serial_number)
+        signer = XAdESSigner(additional_certificate_references=[ca, root])
+        signer.use_deprecated_legacy_signing_certificate = True
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=[leaf], key_info=key_info)
+        resolver = Mock(return_value=[ca, leaf])
+        XAdESVerifier().verify(signed, ca_pem_file=self._ca_pem_file(root), cert_resolver=resolver)
+        resolver.assert_called_once_with(
+            x509_issuer_name=leaf.issuer.rfc4514_string(), x509_serial_number=str(leaf.serial_number), x509_digest=None
+        )
+
+    def test_custom_cert_chain_verifier(self):
+        key, leaf, ca, root = _xades_signing_chain()
+        signed = XAdESSigner(additional_certificate_references=[root]).sign(
+            etree.Element("Doc"), key=key, cert=[leaf, ca]
+        )
+        verifier = XAdESVerifier()
+        custom = X509CertChainVerifier(ca_pem_file=self._ca_pem_file(root))
+        verifier.get_cert_chain_verifier = Mock(return_value=custom)
+        verifier.verify(signed)
+        # A custom verifier that returns just the leaf must not reuse the previous call's path.
+        custom.verify = Mock(return_value=leaf)
+        with self.assertRaises(InvalidDigest):
+            verifier.verify(signed)
+        custom.verify.assert_called_once_with([leaf, ca])
+        verifier.verify(signed, additional_certificates=[root])
+        custom.verify.side_effect = InvalidCertificate("Rejected by custom verifier")
+        with self.assertRaisesRegex(InvalidCertificate, "Rejected by custom verifier"):
+            verifier.verify(signed, additional_certificates=[root])
+
+    def test_certificate_values_cannot_establish_trust_or_select_signer(self):
+        key, leaf, ca, root = _xades_signing_chain()
+        issuer_key = ec.generate_private_key(ec.SECP256R1())
+        issuer = _test_certificate(issuer_key, "Other issuer", ca=True)
+        other = _test_certificate(key, issuer=(issuer.subject, issuer_key), serial=4)
+
+        def substitute_digest(props, **kwargs):
+            value = props.find(".//xades:CertDigest/ds:DigestValue", namespaces)
+            value.text = b64encode(other.fingerprint(hashes.SHA256()))
+
+        signer = XAdESSigner()
+        signer.signed_signature_properties_annotators.append(substitute_digest)
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=[leaf])
+        qualifying = signed.find(".//xades:QualifyingProperties", namespaces)
+        unsigned = etree.SubElement(qualifying, xades_tag("UnsignedProperties"))
+        props = etree.SubElement(unsigned, xades_tag("UnsignedSignatureProperties"))
+        values = etree.SubElement(props, xades_tag("CertificateValues"))
+        for cert in (other, ca, root):
+            node = etree.SubElement(values, xades_tag("EncapsulatedX509Certificate"))
+            node.text = b64encode(cert.public_bytes(serialization.Encoding.DER))
+        with self.assertRaisesRegex(InvalidDigest, "signing certificate digest"):
+            XAdESVerifier().verify(signed, x509_cert=leaf)
+        with self.assertRaises(InvalidCertificate):
+            XAdESVerifier().verify(signed)
+        # The issuer in CertificateValues must not fill the gap in the path from leaf to root.
+        with self.assertRaises(InvalidCertificate):
+            XAdESVerifier().verify(signed, ca_pem_file=self._ca_pem_file(root))
+
     def test_replace_certificate_references_after_signer(self):
         key, leaf, ca, root = _xades_signing_chain()
         signer = XAdESSigner(additional_certificate_references=[root])
@@ -3116,6 +3206,41 @@ class TestXAdESInterop(unittest.TestCase):
         self.assertEqual(payload.signed_xml.findtext("Data"), "Enveloped baseline payload")
         with self.assertRaisesRegex(InvalidDigest, "certificate digest"):
             self._verify("xml-sec/certificate-digest-mismatch.xml", self._xml_sec_fingerprint)
+
+    def test_bsi_certificate_values(self):
+        data, leaf, config = self._fixture("bsi/document-XADES-enveloping.xml", self._bsi_fingerprint)
+        signature = etree.fromstring(data)
+        # The BSI signature covers the payload and SignedProperties. Relocate its two unsigned CA certificates.
+        key_info = signature.find("ds:KeyInfo/ds:X509Data", namespaces)
+        _, ca, root = key_info.findall(ds_tag("X509Certificate"))
+        qualifying = signature.find("ds:Object/xades:QualifyingProperties", namespaces)
+        unsigned = etree.SubElement(qualifying, xades_tag("UnsignedProperties"))
+        props = etree.SubElement(unsigned, xades_tag("UnsignedSignatureProperties"))
+        values = etree.SubElement(props, xades_tag("CertificateValues"))
+        for node in (root, ca):
+            node.tag = xades_tag("EncapsulatedX509Certificate")
+            values.append(node)
+        verify = partial(XAdESVerifier().verify, x509_cert=leaf, expect_config=config)
+        self.assertEqual(verify(signature)[0].signed_data, verify(data)[0].signed_data)
+
+        values.remove(root)
+        with self.assertRaises(InvalidDigest):
+            verify(signature)
+        verify(signature, additional_certificates=[x509.load_der_x509_certificate(b64decode(root.text))])
+        validation_data = etree.SubElement(props, f"{{{namespaces.xades141}}}AnyValidationData")
+        etree.SubElement(validation_data, xades_tag("CertificateValues")).append(root)
+        verify(signature)
+        validation_data.tag = f"{{{namespaces.xades141}}}TimeStampValidationData"
+        with self.assertRaises(InvalidDigest):
+            verify(signature)
+
+        # A separate QualifyingProperties container cannot contribute to this signature's digests.
+        other = etree.SubElement(qualifying.getparent(), xades_tag("QualifyingProperties"), Target="#other")
+        other_props = etree.SubElement(other, xades_tag("UnsignedProperties"))
+        other_unsigned = etree.SubElement(other_props, xades_tag("UnsignedSignatureProperties"))
+        other_unsigned.append(validation_data[0])
+        with self.assertRaises(InvalidDigest):
+            verify(signature, validate_schema=False)
 
     def test_xades_unsigned_properties_schema(self):
         root = etree.fromstring((self._fixtures / "xml-sec/enveloped.xml").read_bytes())
