@@ -235,8 +235,9 @@ key usage, pass a custom end-entity certificate policy that does not require it:
 
 XML signature construction methods: enveloped, detached, enveloping
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The XML Signature specification defines three ways to combine a signature with the signed data. Pass
-``methods.enveloped`` (the default), ``methods.detached``, or ``methods.enveloping`` to ``XMLSigner``.
+The XML Signature specification defines three ways to compose a signature with the data being signed: enveloped,
+detached, and enveloping signature. Enveloped is the default method. To specify the type of signature that you want to
+generate, pass the ``method`` argument to ``sign()``:
 
 For a detached signature over an XML element, SignXML uses the element's ``Id`` or ``ID`` to form a reference
 such as ``#report``. You can also pass ``reference_uri`` to ``sign()`` to select an element by ID.
