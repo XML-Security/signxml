@@ -382,6 +382,28 @@ without a separate ``KeyInfo`` reference, set the expected count to two.
     config = XAdESSignatureConfiguration(expect_references=2)
     verify_results = verifier.verify(two_reference_doc, x509_cert=certificate, expect_config=config)
 
+**TicketBAI**
+
+Sign the TicketBAI registration or cancellation XML with an enveloped XAdES-EPES signature.
+Use the policy identifier and digest published by the receiving province. For example,
+`Álava <https://web.araba.eus/es/hacienda/ticketbai/documentacion-tecnica>`_ accepts the default
+RSA-SHA256 signature and ``SigningCertificateV2``. For the two references in the published XML examples,
+keep the certificate in ``KeyInfo`` and sign the payload and ``SignedProperties``.
+
+.. code-block:: python
+
+    alava_policy = XAdESSignaturePolicy(
+        Identifier="https://ticketbai.araba.eus/tbai/sinadura/",
+        Description="Especificaciones de la firma electrónica de los ficheros TicketBAI",
+        DigestMethod=DigestAlgorithm.SHA256,
+        DigestValue="4Vk3uExj7tGn9DyUCPDsV9HRmK6KZfYdRiW3StOjcQA=",
+    )
+    signer = XAdESSigner(signature_policy=alava_policy, reference_order=("payload", "signed_properties"))
+    signed_record = signer.sign(record, key=private_key, cert=certificate, always_add_key_value=False)
+
+For this layout, pass ``expect_signature_policy=alava_policy`` and the two-reference configuration above to
+``XAdESVerifier.verify()``. Check the province's current policy digest before signing.
+
 Results follow the reference order in ``SignedInfo``, which varies by signer. Identify the signed XML payload
 by its expected element name and namespace.
 
