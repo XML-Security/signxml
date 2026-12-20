@@ -1,3 +1,10 @@
+Changes for v5.6.0 (2026-12-20)
+===============================
+
+-  Add XAdES B-T signature timestamps (#337, #343)
+
+-  Implement detached multi-file signing (#336)
+
 Changes for v5.5.2 (2026-12-19)
 ===============================
 
