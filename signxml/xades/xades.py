@@ -24,7 +24,7 @@ from base64 import b64decode, b64encode
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import wraps
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import tsp_client
 from cryptography import x509
@@ -94,6 +94,22 @@ class XAdESSignatureConfiguration(SignatureConfiguration):
     The prefix must resolve to the XML Signature namespace. No expression is evaluated.
     When enabled, only same-document references are allowed. Use the returned ``signed_xml`` or
     ``signed_data`` to access the covered content.
+    """
+
+    timestamp_verification_time: datetime.datetime | Literal["gen_time"] | None = None
+    """
+    When using ``timestamp_verifier``, validate the TSA certificate chain at a timezone-aware
+    datetime or at each token's authenticated generation time (``"gen_time"``). The default is now.
+    This is independent of ``verification_time``, which applies to the document signer.
+    Use trust anchors appropriate for the chosen time. A compromised TSA key can backdate tokens.
+    This check does not establish revocation status.
+    """
+
+    allow_legacy_signing_certificate: bool = False
+    """
+    With ``timestamp_verifier``, also accept **SigningCertificate** in place of **SigningCertificateV2**.
+    This lets you verify timestamps on older XAdES signatures that do not conform to the current
+    B-T profile. All other checks, including the configured digest policy, still apply.
     """
 
 
@@ -600,7 +616,9 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             **SignaturePolicyIdentifier** element, use this parameter to pass a :class:`XAdESSignaturePolicy` object
             carrying strings and the digest method identifier for the element.
         :param timestamp_verifier:
-            Pass a ``tsp_client.TSPVerifier`` to require XAdES B-T and verify every **SignatureTimeStamp**.
+            Pass a ``tsp_client.TSPVerifier`` to verify every **SignatureTimeStamp** and require at least one.
+            This requires XAdES B-T by default. See :class:`XAdESSignatureConfiguration` for historical
+            verification and compatibility with older signing certificate references.
             Configure trust in the timestamp authority separately from trust in the document signer.
             By default unsigned timestamps are ignored.
         :param expect_config:
@@ -611,8 +629,20 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             Parameters to pass to :meth:`signxml.XMLVerifier.verify`.
         """
         self.expect_signature_policy = expect_signature_policy
-        if "allow_xpath_signature_exclusion" in xml_verifier_args:
-            raise InvalidInput("Set allow_xpath_signature_exclusion on XAdESSignatureConfiguration")
+        for option in (
+            "allow_xpath_signature_exclusion",
+            "timestamp_verification_time",
+            "allow_legacy_signing_certificate",
+        ):
+            if option in xml_verifier_args:
+                raise InvalidInput(f"Set {option} on XAdESSignatureConfiguration")
+        config = (
+            expect_config if isinstance(expect_config, XAdESSignatureConfiguration) else _DEFAULT_XADES_SIGNATURE_CONFIG
+        )
+        if timestamp_verifier is None and (
+            config.timestamp_verification_time is not None or config.allow_legacy_signing_certificate
+        ):
+            raise InvalidInput("XAdES timestamp verification settings require timestamp_verifier")
         if expect_config.require_x509 is not True or xml_verifier_args.get("require_x509", True) is not True:
             raise InvalidInput("XAdES signatures require X509")
         verify_results = super().verify(data, expect_config=expect_config, **xml_verifier_args)
@@ -638,7 +668,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
                 raise InvalidCertificate("Could not identify the signing certificate for XAdES B-T")
             assert result.signed_xml is not None
             timestamps = _verify_timestamps(
-                self, result.signature_xml, result.signed_xml, signing_cert, timestamp_verifier
+                self, result.signature_xml, result.signed_xml, signing_cert, timestamp_verifier, config
             )
         verify_results[i] = XAdESVerifyResult(
             signed_data=result.signed_data,

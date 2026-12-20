@@ -2761,6 +2761,34 @@ class TestXAdESTimestamps(unittest.TestCase):
         with self.assertRaises(InvalidSignature):
             self._verify(signed)
 
+    def test_timestamp_configuration_requires_verifier(self):
+        signed = self._sign()
+        for option in ({"timestamp_verification_time": "gen_time"}, {"allow_legacy_signing_certificate": True}):
+            with self.subTest(option=option):
+                with self.assertRaisesRegex(InvalidInput, "timestamp_verifier"):
+                    self._verify(signed, timestamp_verifier=None, expect_config=XAdESSignatureConfiguration(**option))
+                with self.assertRaisesRegex(InvalidInput, "XAdESSignatureConfiguration"):
+                    self._verify(signed, **option)
+
+    def test_timestamp_verification_time(self):
+        signed = self._sign()
+        issued = self._verify(signed)[1].signature_timestamps[0].gen_time
+        for instant in (issued, "gen_time"):
+            with self.subTest(instant=instant):
+                config = XAdESSignatureConfiguration(timestamp_verification_time=instant)
+                verifier = Mock(wraps=self.tsa.verifier)
+                _, props, _ = self._verify(signed, expect_config=config, timestamp_verifier=verifier)
+                self.assertEqual(props.signature_timestamps[0].gen_time, issued)
+                self.assertEqual(verifier.verify.call_args.kwargs["verification_time"], instant)
+        with self.assertRaises(InvalidSignature):
+            self._verify(
+                signed, expect_config=replace(config, timestamp_verification_time=issued - timedelta(seconds=1))
+            )
+        with self.assertRaisesRegex(InvalidInput, "timezone-aware"):
+            self._verify(signed, expect_config=replace(config, timestamp_verification_time=issued.replace(tzinfo=None)))
+        with self.assertRaises(InvalidCertificate):
+            self._verify(signed, expect_config=replace(config, verification_time=example_cert_verification_time))
+
     def test_timestamp_must_belong_to_the_signed_properties_container(self):
         signed = self._sign()
         props = signed.find(".//xades:QualifyingProperties", namespaces)
@@ -2872,6 +2900,35 @@ class TestXAdESTimestamps(unittest.TestCase):
         # The certificate was valid at the configured verification time, but had expired by the TSA's time.
         with self.assertRaisesRegex(InvalidCertificate, "timestamp"):
             self._verify(signed, x509_cert=expired, expect_config=xades_example_cert)
+
+    def test_timestamp_with_legacy_signing_certificate(self):
+        signer = self._signer(timestamp_settings=None)
+        signer.use_deprecated_legacy_signing_certificate = True
+        signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
+        config = XAdESSignatureConfiguration(
+            allow_legacy_signing_certificate=True, timestamp_verification_time="gen_time"
+        )
+        with self.assertRaisesRegex(InvalidInput, "UnsignedProperties"):
+            self._verify(signed, expect_config=config)
+        self._add_timestamp(signed)
+        with self.assertRaisesRegex(InvalidInput, "SigningCertificateV2"):
+            self._verify(signed)
+        _, props, _ = self._verify(signed, expect_config=config)
+        self.assertEqual(len(props.signature_timestamps), 1)
+        self.assertIsNotNone(props.signed_properties.find(xades_tag("SigningCertificate")))
+        with self.assertRaises(InvalidSignature):
+            self._verify(signed, expect_config=config, timestamp_verifier=MockTSA().verifier)
+        signed.find(".//ds:SignatureValue", namespaces).set("Id", "changed")
+        with self.assertRaises(InvalidSignature):
+            self._verify(signed, expect_config=config)
+
+    def test_legacy_certificate_does_not_allow_other_legacy_properties(self):
+        signer = self._signer(timestamp_settings=None, claimed_roles=["signer"])
+        signer.use_deprecated_legacy_signing_certificate = True
+        signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
+        self._add_timestamp(signed)
+        with self.assertRaisesRegex(InvalidInput, "SignerRole"):
+            self._verify(signed, expect_config=XAdESSignatureConfiguration(allow_legacy_signing_certificate=True))
 
     def test_signer_rejects_duplicate_signing_certificate(self):
         with self.assertRaisesRegex(InvalidInput, "Duplicate signing certificate"):

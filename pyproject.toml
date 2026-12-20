@@ -30,7 +30,7 @@ dependencies = [
     "lxml >= 5.2.1, < 7",  # Ubuntu 24.04 LTS
     "cryptography >= 50",
     "certifi >= 2023.11.17",  # Ubuntu 24.04 LTS
-    "tsp-client >= 1.1.0",
+    "tsp-client >= 1.2.0",
 ]
 
 [project.optional-dependencies]
