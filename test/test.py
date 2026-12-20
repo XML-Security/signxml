@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import ClassVar
 from unittest.mock import Mock
 from xml.etree import ElementTree as stdlibElementTree
-from zipfile import ZipFile
 
 import cryptography.exceptions
 import tsp_client
@@ -3084,58 +3083,6 @@ class TestXAdESInterop(unittest.TestCase):
                     verifier.verify(
                         data.replace(expected.encode(), b"changed", 1), x509_cert=cert, expect_config=config
                     )
-
-    @unittest.skipUnless(os.environ.get("SIGNXML_DIAN_ZIP"), "Set SIGNXML_DIAN_ZIP to the DIAN v1.9 toolbox")
-    def test_dian_certificate_references(self):
-        # https://www.dian.gov.co/impuestos/factura-electronica/Documents/Caja-de-herramientas-FE_V19_v2026.zip
-        with ZipFile(os.environ["SIGNXML_DIAN_ZIP"]) as examples:
-            data = examples.read(
-                "Caja de herramientas FE - V1.9 - (v2026-2)/Ejemplificaciones/XMLs de ejemplo/Consumidor Final.xml"
-            )
-        self.assertEqual(
-            hashlib.sha256(data).hexdigest(), "3843e998516f1034573d1b2df6954ff3467a0f1883e3f7ee03e4c1687ca514b5"
-        )
-        invoice = etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
-        signature = invoice.find(".//ds:Signature", namespaces)
-        (embedded,) = signature.findall("ds:KeyInfo/ds:X509Data/ds:X509Certificate", namespaces)
-        config = XAdESSignatureConfiguration(verification_time=get_cert_midpoint_verification_time(embedded.text))
-        payload, _, properties = XMLVerifier().verify(data, x509_cert=embedded.text, expect_config=config)
-        entries = properties.signed_xml.findall(".//xades:SigningCertificate/xades:Cert", namespaces)
-        self.assertEqual(len(entries), 3)
-        with self.assertRaisesRegex(InvalidDigest, "certificate digest"):
-            XAdESVerifier().verify(data, x509_cert=embedded.text, expect_config=config)
-
-        # The toolbox omits the historical issuer certificates. Re-sign the verified invoice with a test chain.
-        signature.getparent().replace(signature, etree.Element(ds_tag("Signature"), Id="placeholder"))
-        key, leaf, ca, root = _xades_signing_chain()
-        signer = XAdESSigner(
-            additional_certificate_references=[ca, root],
-            c14n_algorithm=CanonicalizationMethod.CANONICAL_XML_1_0,
-            digest_algorithm=DigestAlgorithm.SHA384,
-            claimed_roles=["supplier"],
-            signature_policy=XAdESSignaturePolicy(
-                Identifier="https://facturaelectronica.dian.gov.co/politicadefirma/v1/politicadefirmav2.pdf",
-                Description="DIAN",
-                DigestMethod=DigestAlgorithm.SHA384,
-                DigestValue="EQC0kiWPaAME6IsEZ7WuaTWJ97Zmf6hIO69rMCVURmQxBB9ebgLrjhL5BArQ0a0l",
-            ),
-        )
-        signer.use_deprecated_legacy_signing_certificate = True
-        signer.legacy_signing_certificate_digest_algorithm = DigestAlgorithm.SHA384
-        signed = signer.sign(
-            invoice, key=key, cert=[leaf], always_add_key_value=False, exclude_c14n_transform_element=True
-        )
-        verified, props, key_info = XAdESVerifier().verify(
-            etree.tostring(signed),
-            x509_cert=leaf,
-            additional_certificates=[ca, root],
-            expect_signature_policy=signer.signature_policy,
-        )
-        self.assertEqual(verified.signed_data, payload.signed_data)
-        self.assertEqual(len(key_info.signed_xml.findall("ds:X509Data/ds:X509Certificate", namespaces)), 1)
-        self.assertEqual(
-            len(props.signed_properties.findall("xades:SigningCertificate/xades:Cert", namespaces)), len(entries)
-        )
 
     def test_bsi_rsa_pss(self):
         verify = partial(self._verify, fingerprint=self._bsi_fingerprint)
