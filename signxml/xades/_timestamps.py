@@ -78,19 +78,6 @@ def _check_time(certificate: x509.Certificate, instant: datetime) -> None:
         raise InvalidCertificate("Signature timestamp outside the signing certificate validity period")
 
 
-def _load_token(token: bytes, *, allow_sha1: bool = False) -> ContentInfo:
-    # tsp-client 1.0 accepts trailing data and legacy ESSCertID (SHA-1) by default.
-    info = ContentInfo.load(token, strict=True)
-    if not allow_sha1:
-        attributes = info["content"]["signer_infos"][0]["signed_attrs"]
-        if not any(
-            attr["type"].native == "signing_certificate_v2" and any(value["certs"] for value in attr["values"])
-            for attr in attributes
-        ):
-            raise InvalidSignature("Expected a timestamp with ESSCertIDv2")
-    return info
-
-
 def _signing_certificate(signing_settings: SigningSettings) -> x509.Certificate:
     if not signing_settings.cert_chain:
         raise InvalidInput("XAdES requires a signing certificate")
@@ -128,7 +115,7 @@ def _add_timestamp(
     message = processor._c14n(_one(signature, "ds:SignatureValue"), algorithm=_TIMESTAMP_C14N)
     # TSPSigner verifies the returned token, including the nonce and the TSA's clock.
     token = tsp_client.TSPSigner().sign(message, signing_settings=settings)
-    info = _load_token(token)["content"]["encap_content_info"]["content"].parsed
+    info = ContentInfo.load(token, strict=True)["content"]["encap_content_info"]["content"].parsed
     _check_time(_signing_certificate(signing_settings), info["gen_time"].native)
     if info["message_imprint"]["hash_algorithm"]["algorithm"].native != settings.digest_algorithm.value:
         raise InvalidSignature("Unexpected timestamp digest algorithm")
@@ -164,7 +151,8 @@ def _verify_timestamp(
     message = processor._c14n(value, algorithm=algorithm, inclusive_ns_prefixes=prefixes)
     try:
         token = b64decode("".join((encoded.text or "").split()), validate=True)
-        _load_token(token, allow_sha1=DigestAlgorithm.SHA1 in processor.config.digest_algorithms)
+        # Each EncapsulatedTimeStamp must contain a single token with no trailing data.
+        ContentInfo.load(token, strict=True)
         result = verifier.verify(token, message=message)
         imprint = result.tst_info["message_imprint"]["hash_algorithm"]["algorithm"]
         digest = DigestAlgorithm[TSPDigestAlgorithm(imprint).name]

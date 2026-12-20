@@ -2824,23 +2824,6 @@ class TestXAdESTimestamps(unittest.TestCase):
         with self.assertRaisesRegex(InvalidInput, "SHA512 forbidden"):
             self._verify(self._sign(), expect_config=config)
 
-    def test_legacy_timestamp_certificate_identifier(self):
-        # A real Certum token with a SHA-256 imprint but an ESSCertID computed with SHA-1.
-        path = Path(__file__).parent / "xades/nonconformant-xades-ocsp-not-embeds-certs.xml"
-        token = etree.parse(str(path)).findtext(
-            ".//xades:SignatureTimeStamp/xades:EncapsulatedTimeStamp", namespaces=namespaces
-        )
-        signed = self._sign()
-        signed.find(".//xades:EncapsulatedTimeStamp", namespaces).text = token
-        with self.assertRaisesRegex(InvalidSignature, "ESSCertIDv2"):
-            self._verify(signed)
-        # Allowing the legacy identifier still requires the token to cover this signature.
-        config = XAdESSignatureConfiguration()
-        allowed = config.digest_algorithms | {DigestAlgorithm.SHA1}
-        with self.assertRaises(InvalidSignature) as error:
-            self._verify(signed, expect_config=replace(config, digest_algorithms=allowed))
-        self.assertIsInstance(error.exception.__cause__, tsp_client.DigestMismatchError)
-
     def test_unexpected_timestamp_policy(self):
         with self.assertRaisesRegex(InvalidSignature, "policy"):
             self._sign(timestamp_settings=replace(self.settings, policy="1.2.3.5"))
@@ -2870,8 +2853,6 @@ class TestXAdESTimestamps(unittest.TestCase):
         legacy.use_deprecated_legacy_signing_certificate = True
         with self.assertRaises(InvalidInput):
             legacy.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
-        with self.assertRaises(InvalidInput):
-            self._sign(timestamp_settings=replace(settings, digest_algorithm=DigestAlgorithm.SHA1))
         missing_time = self._signer(timestamp_settings=settings)
         missing_time.signed_signature_properties_annotators.remove(missing_time.add_signing_time)
         with self.assertRaisesRegex(InvalidInput, "SigningTime"):

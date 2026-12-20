@@ -76,8 +76,7 @@ class XAdESSignatureConfiguration(SignatureConfiguration):
     A subclass of :class:`signxml.SignatureConfiguration`, with default overrides as described below.
 
     XAdES verification also applies ``digest_algorithms`` to certificate digests, signature policy digests
-    and verified timestamp message imprints. Legacy SHA-1 timestamp certificate identifiers require
-    explicit permission to verify SHA-1 digests.
+    and verified timestamp message imprints.
     """
 
     expect_references: int | bool = 3
