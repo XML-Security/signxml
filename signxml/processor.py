@@ -4,7 +4,7 @@ import importlib.resources
 import logging
 import threading
 from functools import lru_cache
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 from warnings import warn
 from xml.etree import ElementTree as stdlibElementTree
 
@@ -106,10 +106,19 @@ class XMLSignatureProcessor(XMLProcessor):
 
     id_attributes: tuple[str, ...] = ("Id", "ID", "id", "xml:id")
 
-    def _get_digest(self, data, algorithm: DigestAlgorithm):
+    def _get_digest(self, data: bytes | BinaryIO, algorithm: DigestAlgorithm) -> bytes:
         algorithm_implementation = digest_algorithm_implementations[algorithm]()
         hasher = Hash(algorithm=algorithm_implementation)
-        hasher.update(data)
+        if isinstance(data, bytes):
+            hasher.update(data)
+        else:
+            while True:
+                chunk = data.read(64 * 1024)
+                if not isinstance(chunk, bytes):
+                    raise InvalidInput("Expected a blocking binary stream that returns bytes")
+                if not chunk:
+                    break
+                hasher.update(chunk)
         return hasher.finalize()
 
     def _find(self, element, query, require=True, xpath=""):
