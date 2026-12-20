@@ -21,7 +21,7 @@ import datetime
 import os
 import secrets
 from base64 import b64decode, b64encode
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any, ClassVar, cast
@@ -41,7 +41,7 @@ from ..algorithms import (
     digest_algorithm_implementations,
 )
 from ..exceptions import InvalidCertificate, InvalidDigest, InvalidInput
-from ..util import SigningSettings, add_pem_header, ds_tag, namespaces, xades_tag
+from ..util import SigningSettings, add_pem_header, ds_tag, ensure_bytes, namespaces, xades_tag
 from ._timestamps import _add_timestamp, _check_timestamp_settings, _verify_timestamps
 
 if TYPE_CHECKING:
@@ -49,6 +49,27 @@ if TYPE_CHECKING:
     from typing import Concatenate, ParamSpec
 
     _P = ParamSpec("_P")
+
+
+_CertificateInputs = str | bytes | Sequence[x509.Certificate | str | bytes]
+
+
+def _load_certificates(certificates: _CertificateInputs) -> tuple[x509.Certificate, ...]:
+    """Normalize caller-supplied certificates used only for XAdES digest references."""
+    try:
+        if isinstance(certificates, (str, bytes)):
+            return tuple(x509.load_pem_x509_certificates(ensure_bytes(certificates)))
+        result = []
+        for cert in certificates:
+            if isinstance(cert, x509.Certificate):
+                result.append(cert)
+            elif isinstance(cert, (str, bytes)):
+                result.append(x509.load_pem_x509_certificate(add_pem_header(cert)))
+            else:
+                raise TypeError("Expected an X.509 certificate or PEM data")
+        return tuple(result)
+    except (TypeError, ValueError) as exc:
+        raise InvalidInput("Invalid X.509 certificate for XAdES certificate references") from exc
 
 
 _XPATH = "http://www.w3.org/TR/1999/REC-xpath-19991116"
@@ -162,6 +183,14 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         Unspecified formats default to ``application/octet-stream`` for bytes and streams and ``text/xml``
         for XML elements.
         The signed **KeyInfo** has its own **DataObjectFormat** with MIME type ``application/xml``.
+    :param additional_certificate_references:
+        Certificates to reference after the signing certificate in **SigningCertificateV2** or
+        **SigningCertificate**. By default the signer references the rest of the chain in ``cert``.
+        Supplying this option replaces all references after the signer, leaving **KeyInfo** unchanged.
+        Pass an empty sequence to reference just the signer, or supply a PEM bundle or a sequence
+        of PEM certificates or :class:`cryptography.x509.Certificate` objects in the desired order.
+        For example, pass ``cert=[leaf]`` to ``sign()`` and
+        ``additional_certificate_references=[issuer, root]`` here to embed only the leaf.
     :param timestamp_settings:
         Pass ``tsp_client.SigningSettings`` to obtain an RFC 3161 timestamp for **SignatureValue** and
         include it as a XAdES B-T **SignatureTimeStamp**. By default no timestamp authority is contacted.
@@ -188,6 +217,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         claimed_roles: list | None = None,
         data_object_format: XAdESDataObjectFormat | Mapping[str, XAdESDataObjectFormat] | None = None,
         *,
+        additional_certificate_references: _CertificateInputs | None = None,
         timestamp_settings: tsp_client.SigningSettings | None = None,
         **xml_signer_args,
     ) -> None:
@@ -207,6 +237,9 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
             self.add_data_object_format,
         ]
         self.signature_policy = signature_policy
+        self.additional_certificate_references = (
+            None if additional_certificate_references is None else _load_certificates(additional_certificate_references)
+        )
         self.claimed_roles = claimed_roles
         self.timestamp_settings = timestamp_settings
         self.data_object_format = _DEFAULT_DATA_OBJECT_FORMAT if data_object_format is None else data_object_format
@@ -304,11 +337,10 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         signing_cert = SubElement(signed_signature_properties, xades_tag(cert_tag), nsmap=self.namespaces)
         if not signing_settings.cert_chain:
             raise InvalidInput("XAdES requires a signing certificate")
-        for cert in signing_settings.cert_chain:
-            if isinstance(cert, x509.Certificate):
-                loaded_cert = cert
-            else:
-                loaded_cert = x509.load_pem_x509_certificate(add_pem_header(cert))
+        chain = signing_settings.cert_chain
+        if self.additional_certificate_references is not None:
+            chain = [chain[0], *self.additional_certificate_references]
+        for loaded_cert in _load_certificates(chain):
             der_encoded_cert = loaded_cert.public_bytes(Encoding.DER)
             cert_digest_bytes = self._get_digest(der_encoded_cert, algorithm=cert_digest_algorithm)
             cert_node = SubElement(signing_cert, xades_tag("Cert"), nsmap=self.namespaces)
@@ -509,7 +541,9 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             ):
                 raise InvalidDigest("Digest mismatch for signing certificate digest")
 
-    def _verify_cert_digests(self, verify_result: VerifyResult) -> x509.Certificate | None:
+    def _verify_cert_digests(
+        self, verify_result: VerifyResult, additional_certificates: _CertificateInputs
+    ) -> x509.Certificate | None:
         certs = []
         for x509_data in self._findall(verify_result.signature_xml, "ds:KeyInfo/ds:X509Data"):
             for cert in self._findall(x509_data, "X509Certificate"):
@@ -517,6 +551,8 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         signing_cert = self._find_signing_cert(verify_result, certs)
         if signing_cert is not None:
             self._add_cert_if_missing(certs, signing_cert)
+            # Supplement digest candidates only after identifying the certificate that verified the signature.
+            certs.extend(_load_certificates(additional_certificates))
 
         signed_signature_props = self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
         signing_cert_node = self._find(signed_signature_props, "xades:SigningCertificate", require=False)
@@ -585,6 +621,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         data,
         *,
         expect_signature_policy: XAdESSignaturePolicy | None = None,
+        additional_certificates: _CertificateInputs = (),
         timestamp_verifier: tsp_client.TSPVerifier | None = None,
         expect_config: SignatureConfiguration = _DEFAULT_XADES_SIGNATURE_CONFIG,
         **xml_verifier_args: Any,
@@ -599,6 +636,12 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             If you need to assert that the verified XAdES signature carries specific data in the
             **SignaturePolicyIdentifier** element, use this parameter to pass a :class:`XAdESSignaturePolicy` object
             carrying strings and the digest method identifier for the element.
+        :param additional_certificates:
+            Extra certificates for checking **SigningCertificateV2** or **SigningCertificate** digests
+            when **KeyInfo** omits some referenced certificates. Supply a PEM bundle or a sequence of
+            PEM certificates or :class:`cryptography.x509.Certificate` objects. These certificates
+            cannot select the signer, establish trust or participate in certificate path validation.
+            Configure signer trust separately with ``x509_cert`` or ``ca_pem_file``.
         :param timestamp_verifier:
             Pass a ``tsp_client.TSPVerifier`` to require XAdES B-T and verify every **SignatureTimeStamp**.
             Configure trust in the timestamp authority separately from trust in the document signer.
@@ -629,7 +672,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         result = verify_results[i]
         references = self._findall(result.signature_xml, "ds:SignedInfo/ds:Reference")
         self._verify_signed_properties_reference(result, references[i])
-        signing_cert = self._verify_cert_digests(result)
+        signing_cert = self._verify_cert_digests(result, additional_certificates)
         signed_signature_props = self._find(result.signed_xml, "xades:SignedSignatureProperties")
         self._verify_signature_policy(signed_signature_props, self.expect_signature_policy)
         timestamps: tuple[tsp_client.VerifyResult, ...] = ()

@@ -2297,6 +2297,16 @@ class TestExternalSigning(unittest.TestCase):
             XMLSigner(signature_algorithm=SignatureMethod.ECDSA_SHA256).sign(etree.fromstring(b"<Test/>"), key=key)
 
 
+def _xades_signing_chain():
+    root_key = ec.generate_private_key(ec.SECP256R1())
+    root = _test_certificate(root_key, "Root", ca=True, serial=1)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca = _test_certificate(ca_key, "Issuer", issuer=(root.subject, root_key), ca=True, serial=2)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    leaf = _test_certificate(key, issuer=(ca.subject, ca_key), serial=3)
+    return key, leaf, ca, root
+
+
 class TestXAdES(unittest.TestCase, LoadExampleKeys):
     expect_references: ClassVar[dict[str, int]] = {
         "factura_ejemplo2_32v1.xml": 3,
@@ -2583,6 +2593,73 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
             serial = entry.findtext("xades:IssuerSerial/ds:X509SerialNumber", namespaces=namespaces)
             self.assertEqual(serial, str(certificate.serial_number))
         XAdESVerifier().verify(etree.tostring(signed), x509_cert=cert, expect_config=xades_example_cert)
+
+    def test_certificate_references_independent_of_key_info(self):
+        key, leaf, ca, root = _xades_signing_chain()
+        pem = serialization.Encoding.PEM
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                signer = XAdESSigner(additional_certificate_references=[ca, root.public_bytes(pem)])
+                signer.use_deprecated_legacy_signing_certificate = legacy
+                signed = signer.sign(etree.Element("Doc"), key=key, cert=[leaf])
+                (embedded,) = signed.findall(".//ds:X509Certificate", namespaces)
+                self.assertEqual(b64decode(embedded.text), leaf.public_bytes(serialization.Encoding.DER))
+                digests = signed.findall(".//xades:CertDigest/ds:DigestValue", namespaces)
+                self.assertEqual(
+                    [b64decode(d.text) for d in digests], [c.fingerprint(hashes.SHA256()) for c in (leaf, ca, root)]
+                )
+                verify = partial(XAdESVerifier().verify, signed, x509_cert=leaf)
+                verify(additional_certificates=root.public_bytes(pem) + ca.public_bytes(pem))
+                with self.assertRaises(InvalidCertificate):
+                    XAdESVerifier().verify(signed, additional_certificates=[ca, root])
+                for incomplete in ((), [ca], [root], [leaf, ca]):
+                    with self.assertRaisesRegex(InvalidDigest, "certificate digest"):
+                        verify(additional_certificates=incomplete)
+
+    def test_reference_only_signer_with_embedded_chain(self):
+        cert, key, ca = _rsa_signing_chain()
+        signed = XAdESSigner(additional_certificate_references=[]).sign(etree.Element("Doc"), key=key, cert=[cert, ca])
+        self.assertEqual(len(signed.findall(".//ds:X509Certificate", namespaces)), 2)
+        self.assertEqual(len(signed.findall(".//xades:CertDigest", namespaces)), 1)
+        XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert)
+
+    def test_replace_certificate_references_after_signer(self):
+        key, leaf, ca, root = _xades_signing_chain()
+        signer = XAdESSigner(additional_certificate_references=[root])
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=[leaf, ca])
+        embedded = signed.findall(".//ds:X509Certificate", namespaces)
+        self.assertEqual(
+            [b64decode(c.text) for c in embedded], [c.public_bytes(serialization.Encoding.DER) for c in (leaf, ca)]
+        )
+        digests = signed.findall(".//xades:CertDigest/ds:DigestValue", namespaces)
+        self.assertEqual([b64decode(d.text) for d in digests], [c.fingerprint(hashes.SHA256()) for c in (leaf, root)])
+        XAdESVerifier().verify(signed, x509_cert=leaf, additional_certificates=[root])
+
+    def test_additional_certificates_cannot_replace_the_signer(self):
+        cert, key, ca = _rsa_signing_chain()
+
+        def substitute_digest(props, **kwargs):
+            value = props.find(".//xades:CertDigest/ds:DigestValue", namespaces)
+            value.text = b64encode(x509.load_pem_x509_certificate(ca).fingerprint(hashes.SHA256()))
+
+        signer = XAdESSigner()
+        signer.signed_signature_properties_annotators.append(substitute_digest)
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
+        with self.assertRaisesRegex(InvalidDigest, "signing certificate digest"):
+            XAdESVerifier().verify(
+                signed, x509_cert=cert, expect_config=xades_example_cert, additional_certificates=[ca]
+            )
+
+    def test_invalid_certificate_references(self):
+        cert, key = self.load_example_keys()
+        signed = XAdESSigner().sign(etree.Element("Doc"), key=key, cert=cert)
+        for invalid in (b"bad PEM", [b"bad PEM"], [None]):
+            with self.assertRaises(InvalidInput):
+                XAdESSigner(additional_certificate_references=invalid)
+            with self.assertRaises(InvalidInput):
+                XAdESVerifier().verify(
+                    signed, x509_cert=cert, expect_config=xades_example_cert, additional_certificates=invalid
+                )
 
     def test_legacy_signing_certificate_digest_algorithm(self):
         cert, key = self.load_example_keys()
@@ -2900,6 +2977,12 @@ class TestXAdESTimestamps(unittest.TestCase):
         cert = _test_certificate(self.key, issuer=(ca.subject, ca_key))
         signed = self._signer().sign(etree.Element("Doc"), key=self.key, cert=[cert, ca])
         self.assertEqual(len(self._verify(signed, x509_cert=cert)[1].signature_timestamps), 1)
+
+        signed = self._signer(additional_certificate_references=[ca]).sign(
+            etree.Element("Doc"), key=self.key, cert=[cert]
+        )
+        verified = self._verify(signed, x509_cert=cert, additional_certificates=[ca])
+        self.assertEqual(len(verified[1].signature_timestamps), 1)
 
     def test_invalid_mime_type_in_timestamped_signature(self):
         for mime_type in ("invalid", "text/", "/xml", "text/plain/extra", "text/xml; charset", "text/*", "téxt/xml"):
