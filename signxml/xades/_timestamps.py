@@ -31,7 +31,8 @@ def _one(parent: _Element, path: str) -> _Element:
 
 
 def _check_baseline(signature: _Element, properties: _Element, certificate: x509.Certificate) -> _Element:
-    # Match the unsigned container to the same SignedProperties that were signed or verified.
+    # Match SignedProperties by Id. The signer adds timestamps under its parent
+    # QualifyingProperties element, and the verifier looks for them there.
     if signature.find("ds:Object/xades:QualifyingPropertiesReference", namespaces) is not None:
         raise InvalidInput("XAdES B-T requires directly incorporated qualifying properties")
     qualifying = _one(signature, "ds:Object/xades:QualifyingProperties")
