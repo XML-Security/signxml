@@ -432,6 +432,26 @@ The following expressions are supported:
 * XPath 1.0 accepts only ``not(ancestor-or-self::ds:Signature)`` or ``not(ancestor-or-self::dsig:Signature)``.
 * Filter 2.0 accepts only ``/descendant::ds:Signature`` or ``//ds:Signature`` with ``Filter="subtract"``.
 
+**Costa Rica Hacienda**
+
+The issuer example in `Hacienda's version 4.4 specification, Annex 2
+<https://www.hacienda.go.cr/docs/ANEXOS_Y_ESTRUCTURAS_V4.4.pdf#page=86>`_ signs the whole invoice and
+``SignedProperties``. It excludes all signatures with XPath before applying exclusive canonicalization.
+To verify this layout, build ``hacienda_policy`` from the policy identifier and digest in Annex 2 and
+supply the issuer's trusted certificate.
+
+.. code-block:: python
+
+    config = XAdESSignatureConfiguration(
+        location="./", expect_references=2, allow_xpath_signature_exclusion=True,
+    )
+    results = XAdESVerifier().verify(
+        invoice, x509_cert=trusted_signer_cert, expect_config=config, expect_signature_policy=hacienda_policy,
+    )
+
+This checks one signature using the default digest policy. The annex illustrates a legacy SHA-1
+certificate digest, which that policy rejects. ``XAdESSigner`` cannot emit the XPath transform.
+
 Authors
 -------
 * `Andrey Kislyuk <https://github.com/kislyuk>`_ and SignXML contributors.
