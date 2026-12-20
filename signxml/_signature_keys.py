@@ -2,28 +2,26 @@
 
 from __future__ import annotations
 
-from typing import Union
-
 from cryptography.hazmat.primitives.asymmetric import dsa, ed448, ed25519, mldsa, rsa
 
 from .algorithms import SignatureMethod
 from .exceptions import InvalidInput
 
 # EdDSA and ML-DSA sign SignedInfo directly and use DER-encoded public keys.
-_MessagePrivateKey = Union[
-    ed25519.Ed25519PrivateKey,
-    ed448.Ed448PrivateKey,
-    mldsa.MLDSA44PrivateKey,
-    mldsa.MLDSA65PrivateKey,
-    mldsa.MLDSA87PrivateKey,
-]
-_MessagePublicKey = Union[
-    ed25519.Ed25519PublicKey,
-    ed448.Ed448PublicKey,
-    mldsa.MLDSA44PublicKey,
-    mldsa.MLDSA65PublicKey,
-    mldsa.MLDSA87PublicKey,
-]
+_MessagePrivateKey = (
+    ed25519.Ed25519PrivateKey
+    | ed448.Ed448PrivateKey
+    | mldsa.MLDSA44PrivateKey
+    | mldsa.MLDSA65PrivateKey
+    | mldsa.MLDSA87PrivateKey
+)
+_MessagePublicKey = (
+    ed25519.Ed25519PublicKey
+    | ed448.Ed448PublicKey
+    | mldsa.MLDSA44PublicKey
+    | mldsa.MLDSA65PublicKey
+    | mldsa.MLDSA87PublicKey
+)
 
 _private_key_types: dict[SignatureMethod, type[_MessagePrivateKey]] = {
     SignatureMethod.EDDSA_ED25519: ed25519.Ed25519PrivateKey,

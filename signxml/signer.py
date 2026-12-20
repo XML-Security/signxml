@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from io import TextIOBase
-from typing import Optional, cast
+from typing import cast
 
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, rsa, utils
@@ -154,7 +154,7 @@ class XMLSigner(XMLSignatureProcessor):
 
         See https://github.com/XML-Security/signxml/issues/275
         """
-        namespaces_map = cast(dict[Optional[str], str], self.namespaces)
+        namespaces_map = cast(dict[str | None, str], self.namespaces)
         if namespaces_map.get(None) == namespaces.ds:
             return QName(None, tag)
         return ds_tag(tag)
@@ -374,7 +374,11 @@ class XMLSigner(XMLSignatureProcessor):
         if self.construction_method == SignatureConstructionMethod.detached and signature_properties is not None:
             sig_root.append(signature_properties_el)
 
+        self._finalize_signature(sig_root, signing_settings)
         return doc_root if self.construction_method == SignatureConstructionMethod.enveloped else sig_root
+
+    def _finalize_signature(self, sig_root: _Element, signing_settings: SigningSettings) -> None:
+        """Let subclasses add unsigned properties to the completed signature in its document context."""
 
     def _get_cert_chain(self, cert):
         if isinstance(cert, (str, bytes)):

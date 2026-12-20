@@ -2,7 +2,7 @@ import os.path
 from base64 import b64encode
 
 from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
 from lxml import etree
 from lxml.etree import Element, SubElement
@@ -125,12 +125,7 @@ class XMLEnvelopedEnvelopingSigner(XMLSignatureProcessor):
             else:
                 raise NotImplementedError()
             if self.sign_alg.startswith("dsa-"):
-                # Note: The output of the DSA signer is a DER-encoded ASN.1 sequence of two DER integers.
-                from asn1crypto.algos import DSASignature
-
-                decoded_signature = DSASignature.load(signature).native
-                r = decoded_signature["r"]
-                s = decoded_signature["s"]
+                r, s = utils.decode_dss_signature(signature)
                 signature = long_to_bytes(r).rjust(32, b"\0") + long_to_bytes(s).rjust(32, b"\0")
 
             signature_value_element.text = ensure_str(b64encode(signature))

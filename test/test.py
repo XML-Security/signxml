@@ -10,6 +10,7 @@ import time
 import unittest
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
 from functools import cache, partial
@@ -21,10 +22,12 @@ from unittest.mock import Mock
 from xml.etree import ElementTree as stdlibElementTree
 
 import cryptography.exceptions
+import tsp_client
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, mldsa, padding, rsa, utils
 from lxml import etree
+from tsp_client.testing import MockTSA
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from signxml import (
@@ -2704,6 +2707,190 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
                 XAdESVerifier().verify(doc, **kwargs)
 
 
+class TestXAdESTimestamps(unittest.TestCase):
+    def setUp(self):
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.cert = _test_certificate(self.key, serial=1)
+        self.tsa = MockTSA()
+        self._signer = partial(
+            XAdESSigner, signature_algorithm=SignatureMethod.ECDSA_SHA256, timestamp_settings=self.tsa.signing_settings
+        )
+        self._verify = partial(XAdESVerifier().verify, x509_cert=self.cert, timestamp_verifier=self.tsa.verifier)
+
+    def _sign(self, **kwargs):
+        return self._signer(**kwargs).sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
+
+    @staticmethod
+    def _timestamp_input(signed):
+        value = signed.find(".//ds:SignatureValue", namespaces)
+        return etree.tostring(value, method="c14n", exclusive=True, with_comments=False)
+
+    def test_timestamp_covers_signature_value(self):
+        files = {"report.pdf": b"%PDF-1.7\x00\xff"}
+        for method in methods:
+            with self.subTest(method=method):
+                data = files if method == methods.detached else etree.Element("Doc")
+                signed = self._signer(method=method).sign(data, key=self.key, cert=[self.cert])
+                resolver = files.get if method == methods.detached else None
+                _, props, _ = self._verify(etree.tostring(signed), uri_resolver=resolver)
+                (timestamp,) = props.signature_timestamps
+                self.assertIsInstance(timestamp, tsp_client.VerifyResult)
+                stamp = signed.find(".//xades:SignatureTimeStamp", namespaces)
+                self.assertEqual(
+                    stamp.find(ds_tag("CanonicalizationMethod")).get("Algorithm"),
+                    CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0.value,
+                )
+                token = b64decode(stamp.findtext(xades_tag("EncapsulatedTimeStamp")))
+                verified = self.tsa.verifier.verify(token, message=self._timestamp_input(signed))
+                self.assertEqual(timestamp.gen_time, verified.gen_time)
+
+    def test_timestamp_verification_is_opt_in(self):
+        plain = self._sign(timestamp_settings=None)
+        self.assertIsNone(plain.find(".//xades:SignatureTimeStamp", namespaces))
+        with self.assertRaises(InvalidInput):
+            self._verify(plain)
+        for signed in (plain, self._sign()):
+            _, props, _ = XAdESVerifier().verify(signed, x509_cert=self.cert)
+            self.assertEqual(props.signature_timestamps, ())
+
+    def test_timestamp_binds_the_signature_value_element(self):
+        signed = self._sign()
+        # The Id changes the timestamp input without changing the signature bytes.
+        signed.find(".//ds:SignatureValue", namespaces).set("Id", "new-id")
+        XAdESVerifier().verify(signed, x509_cert=self.cert)
+        with self.assertRaises(InvalidSignature):
+            self._verify(signed)
+
+    def test_timestamp_must_belong_to_the_signed_properties_container(self):
+        signed = self._sign()
+        props = signed.find(".//xades:QualifyingProperties", namespaces)
+        extra = etree.SubElement(props.getparent(), xades_tag("QualifyingProperties"), Target=props.get("Target"))
+        extra.append(props.find(xades_tag("UnsignedProperties")))
+        with self.assertRaisesRegex(InvalidInput, "QualifyingProperties"):
+            self._verify(signed, validate_schema=False)
+
+    def test_legacy_unsigned_properties_rejected_only_for_baseline_t(self):
+        xades_c_doc = etree.parse(str(Path(__file__).parent / "xades" / "document.signed.c.xml"))
+        refs = xades_c_doc.find(".//xades:CompleteCertificateRefs", namespaces)
+        stamp = xades_c_doc.find(".//xades:SignatureTimeStamp", namespaces)
+        for name, source in (
+            ("CompleteCertificateRefs", refs),
+            ("AttributeCertificateRefs", refs),
+            ("SigAndRefsTimeStamp", stamp),
+            ("RefsOnlyTimeStamp", stamp),
+            ("ArchiveTimeStamp", stamp),
+        ):
+            with self.subTest(name=name):
+                signed = self._sign()
+                prop = deepcopy(source)
+                prop.tag = xades_tag(name)
+                signed.find(".//xades:UnsignedSignatureProperties", namespaces).append(prop)
+                XAdESVerifier().verify(signed, x509_cert=self.cert)
+                with self.assertRaisesRegex(InvalidInput, name):
+                    self._verify(signed)
+
+    def test_timestamp_allows_newer_unsigned_properties(self):
+        signed = self._sign()
+        props = signed.find(".//xades:UnsignedSignatureProperties", namespaces)
+        extended = etree.parse(str(Path(__file__).parent / "xades" / "xades-x-level-v2.xml"))
+        for name in (
+            "xades141:CompleteCertificateRefsV2",
+            "xades:CompleteRevocationRefs",
+            "xades141:SigAndRefsTimeStampV2",
+        ):
+            props.append(extended.find(f".//{name}", namespaces))
+        archive = deepcopy(props.find(xades_tag("SignatureTimeStamp")))
+        archive.tag = f"{{{namespaces.xades141}}}ArchiveTimeStamp"
+        props.append(archive)
+        self.assertEqual(len(self._verify(signed)[1].signature_timestamps), 1)
+
+    def test_all_timestamps_must_match(self):
+        signed = self._sign()
+        first = signed.find(".//xades:SignatureTimeStamp", namespaces)
+        second = deepcopy(first)
+        first.addnext(second)
+        token = second.find(xades_tag("EncapsulatedTimeStamp"))
+        settings = replace(self.tsa.signing_settings, policy="1.2.3.5")
+        stamp = partial(tsp_client.TSPSigner().sign, signing_settings=settings)
+        token.text = b64encode(stamp(self._timestamp_input(signed)))
+        timestamps = self._verify(signed)[1].signature_timestamps
+        self.assertEqual(len(timestamps), 2)
+        self.assertEqual(timestamps[1].policy, settings.policy)
+        token.text = b64encode(stamp(b"another signature"))
+        with self.assertRaises(InvalidSignature):
+            self._verify(signed)
+
+    def test_malformed_and_tampered_timestamp(self):
+        signed = self._sign()
+        node = signed.find(".//xades:EncapsulatedTimeStamp", namespaces)
+        token = b64decode(node.text)
+        tampered = token[:-1] + bytes([token[-1] ^ 1])
+        for data in (b"bad DER", token + token, tampered):
+            with self.subTest(length=len(data)):
+                node.text = b64encode(data)
+                with self.assertRaises(InvalidSignature):
+                    self._verify(signed)
+        node.text = "not-base64!"
+        with self.assertRaises(InvalidSignature):
+            self._verify(signed, validate_schema=False)
+        node.text = b64encode(token)
+        node.addnext(deepcopy(node))
+        with self.assertRaises(InvalidInput):
+            self._verify(signed, validate_schema=False)
+
+    def test_untrusted_tsa(self):
+        signed = self._sign()
+        with self.assertRaises(InvalidSignature):
+            self._verify(signed, timestamp_verifier=MockTSA().verifier)
+
+    def test_timestamp_digest_must_be_allowed(self):
+        config = XAdESSignatureConfiguration(digest_algorithms=frozenset({DigestAlgorithm.SHA256}))
+        with self.assertRaisesRegex(InvalidInput, "SHA512 forbidden"):
+            self._verify(self._sign(), expect_config=config)
+
+    def test_timestamp_settings(self):
+        settings = replace(
+            self.tsa.signing_settings, policy="1.2.3.5", digest_algorithm=tsp_client.DigestAlgorithm.SHA256
+        )
+        signed = self._sign(timestamp_settings=settings)
+        (timestamp,) = self._verify(signed)[1].signature_timestamps
+        self.assertEqual(timestamp.policy, settings.policy)
+        self.assertEqual(timestamp.digest_algorithm, settings.digest_algorithm)
+
+    def test_timestamp_after_signer_expiry(self):
+        expired = _test_certificate(self.key, now=example_cert_verification_time)
+        signer = self._signer(timestamp_settings=None)
+        signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[expired])
+        unsigned = self._sign().find(".//xades:UnsignedProperties", namespaces)
+        signed.find(".//xades:QualifyingProperties", namespaces).append(unsigned)
+        token = tsp_client.TSPSigner().sign(self._timestamp_input(signed), signing_settings=self.tsa.signing_settings)
+        unsigned.find(".//xades:EncapsulatedTimeStamp", namespaces).text = b64encode(token)
+        # The certificate was valid at the configured verification time, but had expired by the TSA's time.
+        with self.assertRaisesRegex(InvalidCertificate, "timestamp"):
+            self._verify(signed, x509_cert=expired, expect_config=xades_example_cert)
+
+    def test_reject_before_requesting_timestamp(self):
+        post = Mock(side_effect=AssertionError("Unexpected timestamp request"))
+        settings = replace(self.tsa.signing_settings, transport=post)
+        expired = _test_certificate(self.key, now=example_cert_verification_time)
+        callback = Mock(side_effect=AssertionError("Unexpected signing request"))
+        external = ExternalSigningKey(public_key=self.key.public_key(), signer=callback)
+        with self.assertRaises(InvalidCertificate):
+            self._signer(timestamp_settings=settings).sign(etree.Element("Doc"), key=external, cert=[expired])
+        callback.assert_not_called()
+        legacy_signer = self._signer(timestamp_settings=settings)
+        legacy_signer.use_deprecated_legacy_signing_certificate = True
+        with self.assertRaises(InvalidInput):
+            legacy_signer.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
+        missing_time = self._signer(timestamp_settings=settings)
+        missing_time.signed_signature_properties_annotators.remove(missing_time.add_signing_time)
+        with self.assertRaisesRegex(InvalidInput, "SigningTime"):
+            missing_time.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
+        with self.assertRaisesRegex(InvalidInput, "MimeType"):
+            self._sign(timestamp_settings=settings, data_object_format=XAdESDataObjectFormat(MimeType=""))
+        post.assert_not_called()
+
+
 class TestXAdESInterop(unittest.TestCase):
     _fixtures = Path(__file__).parent / "xades" / "interop"
     _xml_sec_fingerprint = "b77e6878076e42aeb916698199f27f2123c2561bced05f43ca1887405c30813d"
@@ -2733,6 +2920,23 @@ class TestXAdESInterop(unittest.TestCase):
         self.assertIsInstance(properties, XAdESVerifyResult)
         self.assertEqual(properties.signed_xml.tag, f"{{{namespaces.xades}}}SignedProperties")
         return payload, properties.signed_properties
+
+    def test_dss_detached_baseline_t(self):
+        # DSS 6.5.2 and a Bouncy Castle 1.87 test TSA. The timestamp uses inclusive Canonical XML 1.0.
+        data, cert, config = self._fixture(
+            "dss/detached-b-t.xml", "1c095f1302953482920c0bbb3e514b862cff7652b7f0c85537f9a394d779fd9a"
+        )
+        files = {"message.txt": b"SignXML XAdES B-T interop"}
+        payload, properties = XAdESVerifier().verify(
+            data,
+            x509_cert=cert,
+            expect_config=config,
+            uri_resolver=files.get,
+            timestamp_verifier=tsp_client.TSPVerifier(ca_pem_file=str(self._fixtures / "dss/ca.pem")),
+        )
+        self.assertEqual(payload.signed_data, files["message.txt"])
+        (timestamp,) = properties.signature_timestamps
+        self.assertEqual(timestamp.gen_time, datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc))
 
     def test_xpath_signature_exclusions(self):
         # Fedict/fts-sign-validation@fb82d33640d87cb2a190f7599b7d2dbdf0ebd529, test_suite/data/signed_documents/ (MIT)

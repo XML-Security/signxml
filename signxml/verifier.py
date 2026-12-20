@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from base64 import b64decode
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Callable, cast
+from typing import Any, cast
 from warnings import warn
 
 import cryptography.exceptions

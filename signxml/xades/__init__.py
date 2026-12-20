@@ -25,6 +25,43 @@ or the recommended legacy EC-SDSA-opt verification.
 In SignXML, use :class:`signxml.xades.XAdESSigner` and :class:`signxml.xades.XAdESVerifier` to sign and verify XAdES
 signatures, respectively. See `XAdES Signatures <#xades-signatures>`_ for examples.
 
+XAdES B-T signature timestamps
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Signing with a timestamp**
+
+When you pass ``timestamp_settings`` to ``XAdESSigner``, each call to ``sign()`` requests an RFC 3161
+timestamp from the configured time-stamp authority (TSA) after computing the signature.
+`tsp-client <https://pyauth.github.io/tsp-client/>`_ sends the digest of the canonicalized
+``ds:SignatureValue`` element and verifies the response before SignXML embeds the token.
+The document stays local. Without ``timestamp_settings``, ``sign()`` makes no request to a TSA.
+
+.. code-block:: python
+
+    import tsp_client
+    from signxml.xades import XAdESSigner
+
+    tsa_verifier = tsp_client.TSPVerifier(ca_pem_file=tsa_roots)
+    settings = tsp_client.SigningSettings(tsp_server=tsa_url, verifier=tsa_verifier)
+    signed = XAdESSigner(timestamp_settings=settings).sign(root, key=key, cert=cert)
+
+**Verifying timestamps offline**
+
+With ``timestamp_verifier``, ``XAdESVerifier.verify()`` checks each embedded signature timestamp
+against the trusted TSA certificates in ``tsa_roots`` and fails if none are present.
+``verify()`` makes no network requests to the TSA. Without ``timestamp_verifier``, it ignores timestamps.
+
+.. code-block:: python
+
+    import tsp_client
+    from signxml.xades import XAdESVerifier, XAdESVerifyResult
+
+    tsa_verifier = tsp_client.TSPVerifier(ca_pem_file=tsa_roots)
+    results = XAdESVerifier().verify(signed, x509_cert=trusted_cert, timestamp_verifier=tsa_verifier)
+    properties = next(result for result in results if isinstance(result, XAdESVerifyResult))
+    for timestamp in properties.signature_timestamps:
+        print(timestamp.gen_time)
+
 .. [#eddsa] For Ed25519 and Ed448, :class:`signxml.SignatureMethod` uses the RFC 9231 URIs.
    To emit the shorter URIs in ETSI TS 119 312 V2.1.1, Table 16, pass
    ``http://www.w3.org/2021/04/xmldsig-more#ed25519`` or ``http://www.w3.org/2021/04/xmldsig-more#ed448``
