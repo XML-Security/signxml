@@ -1834,10 +1834,10 @@ class TestDetachedFiles(unittest.TestCase, LoadExampleKeys):
             "scan.jpg": XAdESDataObjectFormat(Description="Scan", MimeType="image/jpeg"),
             "report.pdf": XAdESDataObjectFormat(Description="Report", MimeType="application/pdf"),
         }
-        for metadata, expected in (
-            (None, ["application/octet-stream", "application/octet-stream", "text/xml"]),
-            (XAdESDataObjectFormat(MimeType="text/plain"), ["text/plain"] * 3),
-            (formats, ["application/pdf", "image/jpeg", "text/xml"]),
+        for metadata, expected_types, expected_descriptions in (
+            (None, ["application/octet-stream", "application/octet-stream", "text/xml"], [None] * 3),
+            (XAdESDataObjectFormat(MimeType="text/plain"), ["text/plain"] * 3, [None] * 3),
+            (formats, ["application/pdf", "image/jpeg", "text/xml"], ["Report", "Scan", None]),
         ):
             with self.subTest(metadata=metadata):
                 signer = XAdESSigner(method=methods.detached, data_object_format=metadata)
@@ -1858,7 +1858,9 @@ class TestDetachedFiles(unittest.TestCase, LoadExampleKeys):
                 self.assertEqual(key_info.signed_xml.tag, ds_tag("KeyInfo"))
                 nodes = props.signed_xml.findall("xades:SignedDataObjectProperties/xades:DataObjectFormat", namespaces)
                 mime_types = [node.findtext("xades:MimeType", namespaces=namespaces) for node in nodes]
-                self.assertEqual(mime_types, [*expected, "application/xml"])
+                self.assertEqual(mime_types, [*expected_types, "application/xml"])
+                descriptions = [node.findtext("xades:Description", namespaces=namespaces) for node in nodes]
+                self.assertEqual(descriptions, [*expected_descriptions, None])
                 *payload_refs, _, key_ref = signed.findall("ds:SignedInfo/ds:Reference", namespaces)
                 self.assertEqual(
                     [node.get("ObjectReference") for node in nodes],
@@ -2189,7 +2191,7 @@ class TestExternalSigning(unittest.TestCase):
         callback = Mock(side_effect=sign)
         key = ExternalSigningKey(public_key=self.rsa_key.public_key(), signer=callback)
         signed = XAdESSigner(signature_algorithm=SignatureMethod.RSA_SHA384).sign(
-            etree.fromstring(b"<Test/>"), key=key, cert=[self.cert]
+            etree.fromstring(b"<Test/>"), key=key, cert=[self.cert], always_add_key_value=True
         )
         self.assertEqual(len(XAdESVerifier().verify(etree.tostring(signed), x509_cert=self.cert)), 3)
         self.assertIsNotNone(signed.find("ds:Signature/ds:KeyInfo/ds:KeyValue", namespaces))
@@ -2365,6 +2367,31 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         )
         self.assertIsInstance(verify_results[1], XAdESVerifyResult)
         self.assertTrue(hasattr(verify_results[1], "signed_properties"))
+        props = verify_results[1].signed_xml
+        self.assertEqual(
+            props.findtext(".//xades:SigPolicyId/xades:Description", namespaces=namespaces),
+            self.signature_policy.Description,
+        )
+        self.assertEqual(
+            props.findtext(".//xades:DataObjectFormat/xades:Description", namespaces=namespaces),
+            self.data_object_format.Description,
+        )
+        key_info = verify_results[2].signed_xml
+        self.assertIsNotNone(key_info.find("ds:X509Data/ds:X509Certificate", namespaces))
+        self.assertIsNone(key_info.find("ds:KeyValue", namespaces))
+
+    def test_omit_optional_descriptions(self):
+        cert, key = self.load_example_keys()
+        policy = XAdESSignaturePolicy(
+            Identifier=self.signature_policy.Identifier,
+            DigestMethod=self.signature_policy.DigestMethod,
+            DigestValue=self.signature_policy.DigestValue,
+        )
+        signed = XAdESSigner(signature_policy=policy).sign(etree.Element("Doc"), key=key, cert=cert)
+        _, props, _ = XAdESVerifier().verify(
+            signed, x509_cert=cert, expect_config=xades_example_cert, expect_signature_policy=self.signature_policy
+        )
+        self.assertIsNone(props.signed_xml.find(".//xades:Description", namespaces))
 
     def test_xades_eddsa_identifiers(self):
         keys = _eddsa_test_keys()
@@ -2480,10 +2507,14 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
 
     def test_claimed_roles_match_signing_certificate_version(self):
         cert, key = self.load_example_keys()
-        for cert_tag, role_tag in (("SigningCertificateV2", "SignerRoleV2"), ("SigningCertificate", "SignerRole")):
+        for digest, cert_tag, role_tag in (
+            (None, "SigningCertificateV2", "SignerRoleV2"),
+            (DigestAlgorithm.SHA256, "SigningCertificate", "SignerRole"),
+        ):
             with self.subTest(cert_tag=cert_tag):
-                signer = XAdESSigner(claimed_roles=["author", "approver"])
-                signer.use_deprecated_legacy_signing_certificate = cert_tag == "SigningCertificate"
+                signer = XAdESSigner(
+                    claimed_roles=["author", "approver"], legacy_signing_certificate_digest_algorithm=digest
+                )
                 signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
                 results = XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert)
                 props = results[1].signed_properties
@@ -2582,8 +2613,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
 
     def test_legacy_signing_certificate_chain(self):
         cert, key, ca_cert = _rsa_signing_chain()
-        signer = XAdESSigner()
-        signer.use_deprecated_legacy_signing_certificate = True
+        signer = XAdESSigner(legacy_signing_certificate_digest_algorithm=DigestAlgorithm.SHA256)
         signed = signer.sign(etree.Element("Doc"), key=key, cert=[cert, ca_cert])
 
         self.assertIsNone(signed.find(".//xades:SigningCertificateV2", namespaces))
@@ -2603,10 +2633,9 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
     def test_certificate_references_independent_of_key_info(self):
         key, leaf, ca, root = _xades_signing_chain()
         pem = serialization.Encoding.PEM
-        for legacy in (False, True):
-            with self.subTest(legacy=legacy):
-                signer = XAdESSigner()
-                signer.use_deprecated_legacy_signing_certificate = legacy
+        for digest in (None, DigestAlgorithm.SHA256):
+            with self.subTest(digest=digest):
+                signer = XAdESSigner(legacy_signing_certificate_digest_algorithm=digest)
                 signed = signer.sign(
                     etree.Element("Doc"), key=key, cert=[leaf, ca, root], key_info=_xades_key_info(leaf)
                 )
@@ -2666,9 +2695,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
 
     def test_legacy_signing_certificate_digest_algorithm(self):
         cert, key = self.load_example_keys()
-        signer = XAdESSigner()
-        signer.use_deprecated_legacy_signing_certificate = True
-        signer.legacy_signing_certificate_digest_algorithm = DigestAlgorithm.SHA512
+        signer = XAdESSigner(legacy_signing_certificate_digest_algorithm=DigestAlgorithm.SHA512)
         signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
         digest = signed.find(".//xades:SigningCertificate/xades:Cert/xades:CertDigest", namespaces)
         self.assertEqual(digest.find("ds:DigestMethod", namespaces).get("Algorithm"), DigestAlgorithm.SHA512.value)
@@ -2680,9 +2707,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
 
     def test_signer_rejects_sha1_certificate_and_policy_digests(self):
         cert, key = self.load_example_keys()
-        signer = XAdESSigner()
-        signer.use_deprecated_legacy_signing_certificate = True
-        signer.legacy_signing_certificate_digest_algorithm = DigestAlgorithm.SHA1
+        signer = XAdESSigner(legacy_signing_certificate_digest_algorithm=DigestAlgorithm.SHA1)
         with self.assertRaisesRegex(InvalidInput, "SHA1"):
             signer.sign(etree.Element("Doc"), key=key, cert=cert)
 
@@ -2706,8 +2731,7 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
                 verify(expect_config=replace(config, digest_algorithms=allowed))
 
     def test_legacy_issuer_names(self):
-        signer = XAdESSigner()
-        signer.use_deprecated_legacy_signing_certificate = True
+        signer = XAdESSigner(legacy_signing_certificate_digest_algorithm=DigestAlgorithm.SHA256)
         for filename, expected in (
             ("dk_tl-sn21.xml", "C=DK,O=TRUST2408,CN=TRUST2408 OCES CA II"),
             ("document.signed.c.xml", "C=US,O=U.S. Government,OU=Dod,OU=Testing,CN=CA2-CP.02.01"),
@@ -2996,8 +3020,9 @@ class TestXAdESTimestamps(unittest.TestCase):
             self._verify(signed, x509_cert=expired, expect_config=xades_example_cert)
 
     def test_timestamp_with_legacy_signing_certificate(self):
-        signer = self._signer(timestamp_settings=None)
-        signer.use_deprecated_legacy_signing_certificate = True
+        signer = self._signer(
+            timestamp_settings=None, legacy_signing_certificate_digest_algorithm=DigestAlgorithm.SHA256
+        )
         signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
         config = XAdESSignatureConfiguration(
             allow_legacy_signing_certificate=True, timestamp_verification_time="gen_time"
@@ -3017,8 +3042,11 @@ class TestXAdESTimestamps(unittest.TestCase):
             self._verify(signed, expect_config=config)
 
     def test_legacy_certificate_does_not_allow_other_legacy_properties(self):
-        signer = self._signer(timestamp_settings=None, claimed_roles=["signer"])
-        signer.use_deprecated_legacy_signing_certificate = True
+        signer = self._signer(
+            timestamp_settings=None,
+            claimed_roles=["signer"],
+            legacy_signing_certificate_digest_algorithm=DigestAlgorithm.SHA256,
+        )
         signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
         self._add_timestamp(signed)
         with self.assertRaisesRegex(InvalidInput, "SignerRole"):
@@ -3085,8 +3113,9 @@ class TestXAdESTimestamps(unittest.TestCase):
         with self.assertRaises(InvalidCertificate):
             self._signer(timestamp_settings=settings).sign(etree.Element("Doc"), key=external, cert=[expired])
         callback.assert_not_called()
-        legacy_signer = self._signer(timestamp_settings=settings)
-        legacy_signer.use_deprecated_legacy_signing_certificate = True
+        legacy_signer = self._signer(
+            timestamp_settings=settings, legacy_signing_certificate_digest_algorithm=DigestAlgorithm.SHA256
+        )
         with self.assertRaises(InvalidInput):
             legacy_signer.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
         missing_time = self._signer(timestamp_settings=settings)

@@ -60,8 +60,8 @@ class SigningRequest:
 class ExternalSigningKey:
     """An asymmetric public key paired with an application-supplied signing callback.
 
-    Pass this object as ``key=`` to :meth:`signxml.XMLSigner.sign` or
-    :meth:`signxml.xades.XAdESSigner.sign`. The private key stays with the
+    Pass this object as ``key=`` to :meth:`signxml.XMLSigner.sign`, which
+    :class:`signxml.xades.XAdESSigner` inherits. The private key stays with the
     provider, which can be a cloud service, HSM, hardware token, or OS keystore.
 
     :param public_key:
