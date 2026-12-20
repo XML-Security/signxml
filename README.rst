@@ -337,6 +337,32 @@ metadata to XML Signature objects. This standard is endorsed by the European Uni
 `eSignature <https://ec.europa.eu/digital-building-blocks/wikis/display/DIGITAL/eSignature+Overview>`_ regulations.
 SignXML primarily targets the XAdES v1.3.2 namespace (``http://uri.etsi.org/01903/v1.3.2#``).
 
+**Ecuador SRI**
+
+For archived invoices matching `SRI's offline specification 2.32, Annex 14
+<https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/29562323-2e76-42f5-abb6-cb7ac542c3c6/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.32.pdf#page=114>`_,
+verify the signed invoice XML inside the authorization response. The references cover ``SignedProperties``,
+``KeyInfo`` and ``#comprobante``. Keep the default ID lookup so both ``id`` and ``Id`` resolve.
+The example below permits SHA-1 only for this verification call. Use it only for older documents
+whose signatures you are prepared to accept under that policy.
+
+.. code-block:: python
+
+    from signxml import DigestAlgorithm, SignatureMethod
+    from signxml.xades import XAdESSignatureConfiguration, XAdESVerifier
+
+    config = XAdESSignatureConfiguration(
+        expect_references=3, verification_time=trusted_validation_time,
+        signature_methods=frozenset({SignatureMethod.RSA_SHA1}),
+        digest_algorithms=frozenset({DigestAlgorithm.SHA1}),
+    )
+    results = XAdESVerifier().verify(invoice_xml, x509_cert=trusted_issuer_cert, expect_config=config)
+
+Use a validation time established independently of the invoice. Check that the verified invoice
+has ``id="comprobante"``. SignXML cannot generate SHA-1 signatures.
+
+**Signing and verifying with a signature policy**
+
 SignXML supports signing and verifying documents using `XAdES <https://en.wikipedia.org/wiki/XAdES>`_ signatures:
 
 .. code-block:: python
