@@ -2857,17 +2857,49 @@ class TestXAdESTimestamps(unittest.TestCase):
         self.assertEqual(timestamp.policy, settings.policy)
         self.assertEqual(timestamp.digest_algorithm, settings.digest_algorithm)
 
-    def test_timestamp_after_signer_expiry(self):
-        expired = _test_certificate(self.key, now=example_cert_verification_time)
-        signer = self._signer(timestamp_settings=None)
-        signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[expired])
+    def _add_timestamp(self, signed):
+        # Give signatures that fail the signer's B-T checks a valid timestamp for verification tests.
         unsigned = self._sign().find(".//xades:UnsignedProperties", namespaces)
         signed.find(".//xades:QualifyingProperties", namespaces).append(unsigned)
         token = tsp_client.TSPSigner().sign(self._timestamp_input(signed), signing_settings=self.tsa.signing_settings)
         unsigned.find(".//xades:EncapsulatedTimeStamp", namespaces).text = b64encode(token)
+
+    def test_timestamp_after_signer_expiry(self):
+        expired = _test_certificate(self.key, now=example_cert_verification_time)
+        signer = self._signer(timestamp_settings=None)
+        signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[expired])
+        self._add_timestamp(signed)
         # The certificate was valid at the configured verification time, but had expired by the TSA's time.
         with self.assertRaisesRegex(InvalidCertificate, "timestamp"):
             self._verify(signed, x509_cert=expired, expect_config=xades_example_cert)
+
+    def test_signer_rejects_duplicate_signing_certificate(self):
+        with self.assertRaisesRegex(InvalidInput, "Duplicate signing certificate"):
+            self._signer().sign(etree.Element("Doc"), key=self.key, cert=[self.cert, self.cert])
+
+    def test_verifier_rejects_duplicate_signing_certificate_with_different_digest(self):
+        def repeat_certificate(props, **kwargs):
+            certs = props.find(xades_tag("SigningCertificateV2"))
+            duplicate = deepcopy(certs[0])
+            digest = duplicate.find(xades_tag("CertDigest"))
+            digest.find(ds_tag("DigestMethod")).set("Algorithm", DigestAlgorithm.SHA512.value)
+            digest.find(ds_tag("DigestValue")).text = b64encode(self.cert.fingerprint(hashes.SHA512()))
+            certs.append(duplicate)
+
+        signer = self._signer(timestamp_settings=None)
+        signer.signed_signature_properties_annotators.append(repeat_certificate)
+        signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
+        self._add_timestamp(signed)
+        XAdESVerifier().verify(signed, x509_cert=self.cert)
+        with self.assertRaisesRegex(InvalidInput, "Duplicate signing certificate"):
+            self._verify(signed)
+
+    def test_timestamp_with_certificate_chain(self):
+        ca_key = ec.generate_private_key(ec.SECP256R1())
+        ca = _test_certificate(ca_key, common_name="Test CA", ca=True)
+        cert = _test_certificate(self.key, issuer=(ca.subject, ca_key))
+        signed = self._signer().sign(etree.Element("Doc"), key=self.key, cert=[cert, ca])
+        self.assertEqual(len(self._verify(signed, x509_cert=cert)[1].signature_timestamps), 1)
 
     def test_reject_before_requesting_timestamp(self):
         post = Mock(side_effect=AssertionError("Unexpected timestamp request"))
