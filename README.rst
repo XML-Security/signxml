@@ -391,6 +391,29 @@ Signing files with detached XAdES signatures
 a mapping keyed by the same URIs to ``data_object_format``. The defaults are ``application/octet-stream``
 for bytes and binary streams and ``text/xml`` for XML elements.
 
+**X-Road**
+
+For a single signed SOAP message in an `X-Road ASiC container
+<https://docs.x-road.global/Manuals/ug-sigdoc_x-road_signed_document_download_and_verification_manual.html>`_,
+map the signed URI ``/message.xml`` to the original bytes of ``message.xml``. Keep the leading slash.
+For the two-reference layout with signature policy 1.2, use
+
+.. code-block:: python
+
+    from signxml.xades import XAdESSignatureConfiguration, XAdESVerifier
+
+    results = XAdESVerifier().verify(
+        signature_xml, x509_cert=trusted_server_cert, uri_resolver={"/message.xml": message_bytes}.get,
+        expect_config=XAdESSignatureConfiguration(expect_references=2, verification_time=validation_time),
+        expect_signature_policy=server_policy,
+    )
+
+Build ``server_policy`` with ``XAdESSignaturePolicy``, the identifier ``urn:oid:1.3.6.1.4.1.3516.16.2``
+and the policy's SHA-512 digest. Use a trusted validation time for archived messages. Check the
+verified payload against the expected message. Batch signatures need additional processing.
+
+**Signing several files**
+
 .. code-block:: python
 
     from pathlib import Path
