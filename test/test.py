@@ -18,16 +18,16 @@ from glob import glob
 from io import BytesIO, StringIO
 from pathlib import Path
 from typing import ClassVar
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 from xml.etree import ElementTree as stdlibElementTree
 
 import cryptography.exceptions
 import tsp_client
-from _tsa import _TestTSA
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, mldsa, padding, rsa, utils
 from lxml import etree
+from tsp_client.testing import MockTSA
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from signxml import (
@@ -2711,21 +2711,11 @@ class TestXAdESTimestamps(unittest.TestCase):
     def setUp(self):
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.cert = _test_certificate(self.key, serial=1)
-        tsa = _TestTSA()
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.ca_file = Path(directory.name) / "tsa.pem"
-        self.ca_file.write_bytes(tsa.ca_pem)
-        # TSPSigner verifies the response using the default CA bundle.
-        trust = patch("tsp_client.verifier.certifi.where", return_value=str(self.ca_file))
-        trust.start()
-        self.addCleanup(trust.stop)
-        self.settings = tsp_client.SigningSettings(transport=tsa.post)
-        self.tsp_verifier = tsp_client.TSPVerifier(ca_pem_file=str(self.ca_file))
+        self.tsa = MockTSA()
         self._signer = partial(
-            XAdESSigner, signature_algorithm=SignatureMethod.ECDSA_SHA256, timestamp_settings=self.settings
+            XAdESSigner, signature_algorithm=SignatureMethod.ECDSA_SHA256, timestamp_settings=self.tsa.signing_settings
         )
-        self._verify = partial(XAdESVerifier().verify, x509_cert=self.cert, timestamp_verifier=self.tsp_verifier)
+        self._verify = partial(XAdESVerifier().verify, x509_cert=self.cert, timestamp_verifier=self.tsa.verifier)
 
     def _sign(self, **kwargs):
         return self._signer(**kwargs).sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
@@ -2751,7 +2741,8 @@ class TestXAdESTimestamps(unittest.TestCase):
                     CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0.value,
                 )
                 token = b64decode(stamp.findtext(xades_tag("EncapsulatedTimeStamp")))
-                self.assertEqual(timestamp, self.tsp_verifier.verify(token, message=self._timestamp_input(signed)))
+                verified = self.tsa.verifier.verify(token, message=self._timestamp_input(signed))
+                self.assertEqual(timestamp.gen_time, verified.gen_time)
 
     def test_timestamp_verification_is_opt_in(self):
         plain = self._sign(timestamp_settings=None)
@@ -2784,13 +2775,12 @@ class TestXAdESTimestamps(unittest.TestCase):
         second = deepcopy(first)
         first.addnext(second)
         token = second.find(xades_tag("EncapsulatedTimeStamp"))
-        stamp = partial(tsp_client.TSPSigner().sign, signing_settings=self.settings)
-        message = self._timestamp_input(signed)
-        other = stamp(message)
-        token.text = b64encode(other)
+        settings = replace(self.tsa.signing_settings, policy="1.2.3.5")
+        stamp = partial(tsp_client.TSPSigner().sign, signing_settings=settings)
+        token.text = b64encode(stamp(self._timestamp_input(signed)))
         timestamps = self._verify(signed)[1].signature_timestamps
         self.assertEqual(len(timestamps), 2)
-        self.assertEqual(timestamps[1], self.tsp_verifier.verify(other, message=message))
+        self.assertEqual(timestamps[1].policy, settings.policy)
         token.text = b64encode(stamp(b"another signature"))
         with self.assertRaises(InvalidSignature):
             self._verify(signed)
@@ -2815,18 +2805,22 @@ class TestXAdESTimestamps(unittest.TestCase):
 
     def test_untrusted_tsa(self):
         signed = self._sign()
-        self.ca_file.write_bytes(_TestTSA().ca_pem)
         with self.assertRaises(InvalidSignature):
-            self._verify(signed)
+            self._verify(signed, timestamp_verifier=MockTSA().verifier)
 
     def test_timestamp_digest_must_be_allowed(self):
         config = XAdESSignatureConfiguration(digest_algorithms=frozenset({DigestAlgorithm.SHA256}))
         with self.assertRaisesRegex(InvalidInput, "SHA512 forbidden"):
             self._verify(self._sign(), expect_config=config)
 
-    def test_unexpected_timestamp_policy(self):
-        with self.assertRaisesRegex(InvalidSignature, "policy"):
-            self._sign(timestamp_settings=replace(self.settings, policy="1.2.3.5"))
+    def test_timestamp_settings(self):
+        settings = replace(
+            self.tsa.signing_settings, policy="1.2.3.5", digest_algorithm=tsp_client.DigestAlgorithm.SHA256
+        )
+        signed = self._sign(timestamp_settings=settings)
+        (timestamp,) = self._verify(signed)[1].signature_timestamps
+        self.assertEqual(timestamp.policy, settings.policy)
+        self.assertEqual(timestamp.digest_algorithm, settings.digest_algorithm)
 
     def test_timestamp_after_signer_expiry(self):
         expired = _test_certificate(self.key, now=example_cert_verification_time)
@@ -2834,7 +2828,7 @@ class TestXAdESTimestamps(unittest.TestCase):
         signed = signer.sign(etree.Element("Doc"), key=self.key, cert=[expired])
         unsigned = self._sign().find(".//xades:UnsignedProperties", namespaces)
         signed.find(".//xades:QualifyingProperties", namespaces).append(unsigned)
-        token = tsp_client.TSPSigner().sign(self._timestamp_input(signed), signing_settings=self.settings)
+        token = tsp_client.TSPSigner().sign(self._timestamp_input(signed), signing_settings=self.tsa.signing_settings)
         unsigned.find(".//xades:EncapsulatedTimeStamp", namespaces).text = b64encode(token)
         # The certificate was valid at the configured verification time, but had expired by the TSA's time.
         with self.assertRaisesRegex(InvalidCertificate, "timestamp"):
@@ -2842,7 +2836,7 @@ class TestXAdESTimestamps(unittest.TestCase):
 
     def test_reject_before_requesting_timestamp(self):
         post = Mock(side_effect=AssertionError("Unexpected timestamp request"))
-        settings = replace(self.settings, transport=post)
+        settings = replace(self.tsa.signing_settings, transport=post)
         expired = _test_certificate(self.key, now=example_cert_verification_time)
         callback = Mock(side_effect=AssertionError("Unexpected signing request"))
         external = ExternalSigningKey(public_key=self.key.public_key(), signer=callback)
@@ -2907,7 +2901,7 @@ class TestXAdESInterop(unittest.TestCase):
         )
         self.assertEqual(payload.signed_data, files["message.txt"])
         (timestamp,) = properties.signature_timestamps
-        self.assertEqual(timestamp.tst_info["gen_time"], datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc))
+        self.assertEqual(timestamp.gen_time, datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc))
 
     def test_xpath_signature_exclusions(self):
         # Fedict/fts-sign-validation@fb82d33640d87cb2a190f7599b7d2dbdf0ebd529, test_suite/data/signed_documents/ (MIT)

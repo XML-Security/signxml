@@ -38,15 +38,14 @@ The signed document stays local.
     import tsp_client
     from signxml.xades import XAdESSigner, XAdESVerifier, XAdESVerifyResult
 
-    settings = tsp_client.SigningSettings(tsp_server=tsa_url)
+    tsa = tsp_client.TSPVerifier(ca_pem_file=tsa_roots)
+    settings = tsp_client.SigningSettings(tsp_server=tsa_url, verifier=tsa)
     signed = XAdESSigner(timestamp_settings=settings).sign(root, key=key, cert=cert)
 
-    results = XAdESVerifier().verify(
-        signed, x509_cert=cert, timestamp_verifier=tsp_client.TSPVerifier(ca_pem_file=tsa_roots)
-    )
+    results = XAdESVerifier().verify(signed, x509_cert=cert, timestamp_verifier=tsa)
     properties = next(result for result in results if isinstance(result, XAdESVerifyResult))
     for timestamp in properties.signature_timestamps:
-        print(timestamp.tst_info["gen_time"])
+        print(timestamp.gen_time)
 
 .. [#eddsa] For Ed25519 and Ed448, :class:`signxml.SignatureMethod` uses the RFC 9231 URIs.
    To emit the shorter URIs in ETSI TS 119 312 V2.1.1, Table 16, pass
