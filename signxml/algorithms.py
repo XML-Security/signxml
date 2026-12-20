@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import Enum
-from typing import Callable, cast
+from typing import cast
 
 from cryptography.hazmat.primitives import hashes
 
