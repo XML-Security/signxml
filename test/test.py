@@ -2901,6 +2901,24 @@ class TestXAdESTimestamps(unittest.TestCase):
         signed = self._signer().sign(etree.Element("Doc"), key=self.key, cert=[cert, ca])
         self.assertEqual(len(self._verify(signed, x509_cert=cert)[1].signature_timestamps), 1)
 
+    def test_invalid_mime_type_in_timestamped_signature(self):
+        for mime_type in ("invalid", "text/", "/xml", "text/plain/extra", "text/xml; charset", "text/*", "téxt/xml"):
+            with self.subTest(mime_type=mime_type):
+                fmt = XAdESDataObjectFormat(MimeType=mime_type)
+                with self.assertRaisesRegex(InvalidInput, "MimeType"):
+                    self._sign(data_object_format=fmt)
+                signed = self._sign(timestamp_settings=None, data_object_format=fmt)
+                self._add_timestamp(signed)
+                XAdESVerifier().verify(signed, x509_cert=self.cert)
+                with self.assertRaisesRegex(InvalidInput, "MimeType"):
+                    self._verify(signed)
+
+    def test_timestamp_preserves_mime_type_parameters(self):
+        mime_type = 'Application/atom+xml; charset="UTF-8"'
+        signed = self._sign(data_object_format=XAdESDataObjectFormat(MimeType=mime_type))
+        props = self._verify(signed)[1].signed_xml
+        self.assertEqual(props.findtext(".//xades:DataObjectFormat/xades:MimeType", namespaces=namespaces), mime_type)
+
     def test_reject_before_requesting_timestamp(self):
         post = Mock(side_effect=AssertionError("Unexpected timestamp request"))
         settings = replace(self.tsa.signing_settings, transport=post)
