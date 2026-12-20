@@ -2770,9 +2770,9 @@ class TestXAdESTimestamps(unittest.TestCase):
             self._verify(signed, validate_schema=False)
 
     def test_legacy_unsigned_properties_rejected_only_for_baseline_t(self):
-        legacy = etree.parse(str(Path(__file__).parent / "xades" / "document.signed.c.xml"))
-        refs = legacy.find(".//xades:CompleteCertificateRefs", namespaces)
-        stamp = legacy.find(".//xades:SignatureTimeStamp", namespaces)
+        xades_c_doc = etree.parse(str(Path(__file__).parent / "xades" / "document.signed.c.xml"))
+        refs = xades_c_doc.find(".//xades:CompleteCertificateRefs", namespaces)
+        stamp = xades_c_doc.find(".//xades:SignatureTimeStamp", namespaces)
         for name, source in (
             ("CompleteCertificateRefs", refs),
             ("AttributeCertificateRefs", refs),
@@ -2928,10 +2928,10 @@ class TestXAdESTimestamps(unittest.TestCase):
         with self.assertRaises(InvalidCertificate):
             self._signer(timestamp_settings=settings).sign(etree.Element("Doc"), key=external, cert=[expired])
         callback.assert_not_called()
-        legacy = self._signer(timestamp_settings=settings)
-        legacy.use_deprecated_legacy_signing_certificate = True
+        legacy_signer = self._signer(timestamp_settings=settings)
+        legacy_signer.use_deprecated_legacy_signing_certificate = True
         with self.assertRaises(InvalidInput):
-            legacy.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
+            legacy_signer.sign(etree.Element("Doc"), key=self.key, cert=[self.cert])
         missing_time = self._signer(timestamp_settings=settings)
         missing_time.signed_signature_properties_annotators.remove(missing_time.add_signing_time)
         with self.assertRaisesRegex(InvalidInput, "SigningTime"):

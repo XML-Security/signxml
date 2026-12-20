@@ -62,9 +62,9 @@ def _check_baseline(signature: _Element, properties: _Element, certificate: x509
         value = b64decode(_one(digest, "ds:DigestValue").text or "")
         if value == certificate.fingerprint(algorithm.implementation()):
             raise InvalidInput("Duplicate signing certificate reference in SigningCertificateV2")
-    for legacy in ("SigningCertificate", "SignerRole", "SignatureProductionPlace"):
-        if props.find(xades_tag(legacy)) is not None:
-            raise InvalidInput(f"{legacy} is not allowed in XAdES B-T")
+    for property_name in ("SigningCertificate", "SignerRole", "SignatureProductionPlace"):
+        if props.find(xades_tag(property_name)) is not None:
+            raise InvalidInput(f"{property_name} is not allowed in XAdES B-T")
 
     # Every reference except SignedProperties needs its own format, including a signed KeyInfo.
     refs = signature.findall("ds:SignedInfo/ds:Reference", namespaces)
@@ -174,15 +174,15 @@ def _verify_timestamps(
     unsigned = _one(qualifying, "xades:UnsignedProperties")
     props = _one(unsigned, "xades:UnsignedSignatureProperties")
     # EN 319 132-1, table 2 prohibits these properties in the v1.3.2 namespace only.
-    for legacy in (
+    for property_name in (
         "CompleteCertificateRefs",
         "AttributeCertificateRefs",
         "SigAndRefsTimeStamp",
         "RefsOnlyTimeStamp",
         "ArchiveTimeStamp",
     ):
-        if props.find(xades_tag(legacy)) is not None:
-            raise InvalidInput(f"{legacy} is not allowed in XAdES B-T")
+        if props.find(xades_tag(property_name)) is not None:
+            raise InvalidInput(f"{property_name} is not allowed in XAdES B-T")
     stamps = props.findall(xades_tag("SignatureTimeStamp"))
     if not stamps:
         raise InvalidInput("Expected at least one SignatureTimeStamp")
