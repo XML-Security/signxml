@@ -48,18 +48,6 @@ The signed document stays local.
     for timestamp in properties.signature_timestamps:
         print(timestamp.tst_info["gen_time"])
 
-The TSA attests that the signature existed by ``gen_time``. The signer supplies the separate
-``SigningTime`` claim. Pass ``timestamp_verifier`` to require a timestamp and check every
-``SignatureTimeStamp`` offline. Omitting it leaves unsigned timestamps unchecked and the result tuple empty.
-
-During signing, tsp-client 1.0.0 uses its default CA bundle. If ``SigningSettings.policy`` is set,
-SignXML checks the returned policy OID. Version 1.0.0 omits it from the request, so the TSA must
-issue that policy by default. During verification, ``tsa_roots`` is the
-path to a PEM file of trusted TSA roots, independent of the document signing certificate.
-SignXML checks the signer's certificate validity period at each timestamp in addition to the usual document
-verification checks. tsp-client checks the TSA chain at the current time. This does not check revocation
-or establish long-term validity.
-
 .. [#eddsa] For Ed25519 and Ed448, :class:`signxml.SignatureMethod` uses the RFC 9231 URIs.
    To emit the shorter URIs in ETSI TS 119 312 V2.1.1, Table 16, pass
    ``http://www.w3.org/2021/04/xmldsig-more#ed25519`` or ``http://www.w3.org/2021/04/xmldsig-more#ed448``
