@@ -372,6 +372,33 @@ SignXML supports signing and verifying documents using `XAdES <https://en.wikipe
         if isinstance(verify_result, XAdESVerifyResult):
             verify_result.signed_properties  # use this to access parsed XAdES properties
 
+**Colombia DIAN**
+
+For a supplier's XAdES-EPES signature under the `DIAN invoice annex, sections 10.7–10.12
+<https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=642>`_,
+place ``<ds:Signature Id="placeholder"/>`` in the UBL invoice's ``ext:ExtensionContent``.
+
+.. code-block:: python
+
+    policy = XAdESSignaturePolicy(
+        Identifier="https://facturaelectronica.dian.gov.co/politicadefirma/v2/politicadefirmav2.pdf",
+        Description="Política de firma para facturas electrónicas de la República de Colombia.",
+        DigestMethod=DigestAlgorithm.SHA256, DigestValue="dMoMvtcG5aIzgYo0tIsSQeVJBDnUnfSOfBpxXrmor0Y=",
+    )
+    signer = XAdESSigner(
+        signature_policy=policy, claimed_roles=["supplier"],
+        c14n_algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315",
+        reference_order=("payload", "key_info", "signed_properties"),
+        additional_certificate_references=[issuer, root],
+    )
+    signer.use_deprecated_legacy_signing_certificate = True
+    signed_doc = signer.sign(
+        invoice, key=private_key, cert=[leaf], always_add_key_value=False, exclude_c14n_transform_element=True,
+    )
+
+Only the leaf certificate appears in ``KeyInfo``. Pass ``additional_certificates=[issuer, root]`` and
+``expect_signature_policy=policy`` to ``verify()`` to check the chain digests and policy. Configure signer trust separately.
+
 ``XAdESVerifier`` expects three references by default. If your profile signs the document and ``SignedProperties``
 without a separate ``KeyInfo`` reference, set the expected count to two.
 
