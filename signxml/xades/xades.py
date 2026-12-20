@@ -164,7 +164,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         The signed **KeyInfo** has its own **DataObjectFormat** with MIME type ``application/xml``.
     :param timestamp_settings:
         Pass ``tsp_client.SigningSettings`` to obtain an RFC 3161 timestamp for **SignatureValue** and
-        include it as an XAdES B-T **SignatureTimeStamp**. By default no timestamp authority is contacted.
+        include it as a XAdES B-T **SignatureTimeStamp**. By default no timestamp authority is contacted.
     :param xml_signer_args:
         Parameters to pass to the :class:`signxml.XMLSigner` constructor.
 
@@ -590,8 +590,8 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         **xml_verifier_args: Any,
     ) -> list[VerifyResult]:
         """
-        Verify an XAdES signature and return one :class:`signxml.VerifyResult` per signed reference.
-        The result for **SignedProperties** is an :class:`XAdESVerifyResult` containing the signed
+        Verify a XAdES signature and return one :class:`signxml.VerifyResult` per signed reference.
+        The result for **SignedProperties** is a :class:`XAdESVerifyResult` containing the signed
         signature properties and any verified timestamps. See :meth:`signxml.XMLVerifier.verify`
         for the other verification arguments.
 
