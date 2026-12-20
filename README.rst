@@ -418,6 +418,24 @@ for bytes and binary streams and ``text/xml`` for XML elements.
         expect_config=XAdESSignatureConfiguration(expect_references=len(files) + 2),
     )
 
+XAdES B-T timestamps
+^^^^^^^^^^^^^^^^^^^^
+To timestamp a signature, set ``tsa_url`` to the RFC 3161 endpoint of your timestamp authority (TSA).
+The file ``tsa-roots.pem`` contains the CA certificates you trust for timestamping.
+
+.. code-block:: python
+
+    import tsp_client
+    from signxml.xades import XAdESSigner, XAdESVerifier
+
+    tsa_verifier = tsp_client.TSPVerifier(ca_pem_file="tsa-roots.pem")
+    settings = tsp_client.SigningSettings(tsp_server=tsa_url, verifier=tsa_verifier)
+    signed_doc = XAdESSigner(timestamp_settings=settings).sign(doc, key=private_key, cert=certificate)
+    results = XAdESVerifier().verify(signed_doc, x509_cert=certificate, timestamp_verifier=tsa_verifier)
+
+With ``timestamp_verifier``, ``verify()`` requires at least one signature timestamp and checks all of them
+offline. Without it, ``verify()`` ignores timestamps.
+
 XPath signature exclusions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 Some XAdES signers use XPath transforms to exclude all ``ds:Signature`` elements from a whole-document reference
