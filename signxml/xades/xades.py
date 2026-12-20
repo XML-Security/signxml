@@ -24,7 +24,7 @@ from base64 import b64decode, b64encode
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import wraps
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import tsp_client
 from cryptography import x509
@@ -194,6 +194,13 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
     :param timestamp_settings:
         Pass ``tsp_client.SigningSettings`` to obtain an RFC 3161 timestamp for **SignatureValue** and
         include it as a XAdES B-T **SignatureTimeStamp**. By default no timestamp authority is contacted.
+    :param reference_order:
+        Order of references in **SignedInfo**. The default is ``("payload", "signed_properties", "key_info")``.
+        Include ``"payload"`` and ``"signed_properties"`` once each and ``"key_info"`` at most once.
+        Payload references stay together in their original order.
+        For example, ``("payload", "signed_properties")`` keeps **KeyInfo** and the signed certificate
+        digest. Other **KeyInfo** contents are then unsigned. For a single payload, verify that layout
+        with ``XAdESSignatureConfiguration(expect_references=2)``.
     :param xml_signer_args:
         Parameters to pass to the :class:`signxml.XMLSigner` constructor.
 
@@ -219,6 +226,11 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         *,
         additional_certificate_references: _CertificateInputs | None = None,
         timestamp_settings: tsp_client.SigningSettings | None = None,
+        reference_order: Sequence[Literal["payload", "signed_properties", "key_info"]] = (
+            "payload",
+            "signed_properties",
+            "key_info",
+        ),
         **xml_signer_args,
     ) -> None:
         super().__init__(**xml_signer_args)
@@ -243,6 +255,16 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         self.claimed_roles = claimed_roles
         self.timestamp_settings = timestamp_settings
         self.data_object_format = _DEFAULT_DATA_OBJECT_FORMAT if data_object_format is None else data_object_format
+        if not isinstance(reference_order, Sequence) or isinstance(reference_order, (str, bytes)):
+            raise InvalidInput("Expected a sequence of reference groups in reference_order")
+        order = tuple(reference_order)
+        if (
+            order.count("payload") != 1
+            or order.count("signed_properties") != 1
+            or len(order) != (3 if "key_info" in order else 2)
+        ):
+            raise InvalidInput("Expected payload, signed_properties and optional key_info once each in reference_order")
+        self._reference_order = order
         self.namespaces.update(xades=namespaces.xades)
 
     @_with_parent_signature(XMLSigner.sign)
@@ -267,7 +289,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         if "Id" not in sig_root.attrib:
             sig_root.set("Id", f"SignXMLSignature{self._get_token()}")
         key_info = self._find(sig_root, "KeyInfo")
-        if "Id" not in key_info.attrib:
+        if "key_info" in self._reference_order and "Id" not in key_info.attrib:
             key_info.set("Id", f"SignXMLCertificate{self._get_token()}")
 
         qualifying_properties = SubElement(
@@ -289,22 +311,28 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         )
         for dop_annotator in self.signed_data_object_properties_annotators:
             dop_annotator(signed_data_object_properties, sig_root=sig_root, signing_settings=signing_settings)
-        # EN 319 132-1 clause 6.3(k) also covers the signed KeyInfo. Its format must be
-        # in SignedProperties before we digest them, even though its reference comes last.
-        key_info_ref_id = f"SignXMLReference{self._get_token()}"
-        key_info_format = Element(xades_tag("DataObjectFormat"), ObjectReference=f"#{key_info_ref_id}")
-        SubElement(key_info_format, xades_tag("MimeType")).text = "application/xml"
-        # DataObjectFormat precedes any commitments and timestamps added by annotators.
-        formats = self._findall(signed_data_object_properties, "xades:DataObjectFormat")
-        signed_data_object_properties.insert(len(formats), key_info_format)
-        self._add_reference_to_signed_info(sig_root, signed_properties, Type=self._signed_properties_type)
-        self._add_reference_to_signed_info(sig_root, key_info, Id=key_info_ref_id)
+        signed_info = self._find(sig_root, "SignedInfo")
+        references = {"payload": self._findall(signed_info, "Reference")}
+        if "key_info" in self._reference_order:
+            # Include the format for signed KeyInfo before digesting SignedProperties (EN 319 132-1 clause 6.3(k)).
+            key_info_ref_id = f"SignXMLReference{self._get_token()}"
+            references["key_info"] = [self._build_reference(key_info, Id=key_info_ref_id)]
+            key_info_format = Element(xades_tag("DataObjectFormat"), ObjectReference=f"#{key_info_ref_id}")
+            SubElement(key_info_format, xades_tag("MimeType")).text = "application/xml"
+            # Keep formats in reference order, before any commitments or timestamps.
+            formats = self._findall(signed_data_object_properties, "xades:DataObjectFormat")
+            key_first = self._reference_order.index("key_info") < self._reference_order.index("payload")
+            signed_data_object_properties.insert(0 if key_first else len(formats), key_info_format)
+
+        references["signed_properties"] = [self._build_reference(signed_properties, Type=self._signed_properties_type)]
+        # lxml moves existing Reference elements when appended, so this also reorders the payload references.
+        for name in self._reference_order:
+            signed_info.extend(references[name])
         if self.timestamp_settings is not None:
             _check_timestamp_settings(sig_root, signed_properties, signing_settings, self.timestamp_settings)
 
-    def _add_reference_to_signed_info(self, sig_root, node_to_reference, **attrs):
-        signed_info = self._find(sig_root, "SignedInfo")
-        reference = SubElement(signed_info, ds_tag("Reference"), nsmap=self.namespaces)
+    def _build_reference(self, node_to_reference, **attrs):
+        reference = Element(ds_tag("Reference"), nsmap=self.namespaces)
         reference.set("URI", f"#{node_to_reference.get('Id')}")
         for attr_name, attr_value in attrs.items():
             reference.set(attr_name, attr_value)
@@ -320,6 +348,7 @@ class XAdESSigner(XAdESProcessor, XMLSigner):
         node_to_reference_c14n = self._c14n(node_to_reference, algorithm=self.c14n_alg)
         digest = self._get_digest(node_to_reference_c14n, algorithm=self.digest_alg)
         digest_value_node.text = b64encode(digest).decode()
+        return reference
 
     def add_signing_time(self, signed_signature_properties, sig_root, signing_settings: SigningSettings):
         signing_time = SubElement(signed_signature_properties, xades_tag("SigningTime"), nsmap=self.namespaces)

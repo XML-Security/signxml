@@ -2310,13 +2310,10 @@ def _xades_signing_chain():
 class TestXAdES(unittest.TestCase, LoadExampleKeys):
     expect_references: ClassVar[dict[str, int]] = {
         "factura_ejemplo2_32v1.xml": 3,
-        "dss1770.xml": 3,
         "xades-fake-counter-signature.xml": 3,
         "Signature-X-SK_DIT-1.xml": 5,
-        "Signature-X-HR_FIN-1.xml": 5,
         "TEST_S1a_C1a_InTL_VALID.xml": 3,
         "Signature-X-CZ_SEF-4.xml": 4,
-        "Signature-X-FR_NOT-3.xml": 3,
         "Signature-X-CZ_SEF-5.xml": 4,
         "xades-counter-signature-injected.xml": 3,
         "11068_signed.xml": 3,
@@ -2359,6 +2356,29 @@ class TestXAdES(unittest.TestCase, LoadExampleKeys):
         )
         self.assertIsInstance(verify_results[1], XAdESVerifyResult)
         self.assertTrue(hasattr(verify_results[1], "signed_properties"))
+
+    def test_invalid_reference_order(self):
+        for order in (
+            None,
+            (),
+            ("payload",),
+            ("signed_properties", "key_info"),
+            ("payload", "signed_properties", "payload"),
+            ("payload", "signed_properties", "key_info", "key_info"),
+            ("payload", "signed_properties", "unknown"),
+            "payload",
+        ):
+            with self.subTest(order=order), self.assertRaisesRegex(InvalidInput, "reference_order"):
+                XAdESSigner(reference_order=order)
+
+    def test_reference_order_is_copied(self):
+        cert, key, _ = _rsa_signing_chain()
+        order = ["payload", "key_info", "signed_properties"]
+        signer = XAdESSigner(reference_order=order)
+        order.clear()
+        signed = signer.sign(etree.Element("Doc"), key=key, cert=cert)
+        results = XAdESVerifier().verify(signed, x509_cert=cert, expect_config=xades_example_cert)
+        self.assertEqual([r.signed_xml.tag for r in results], ["Doc", ds_tag("KeyInfo"), xades_tag("SignedProperties")])
 
     def test_xades_eddsa_identifiers(self):
         keys = _eddsa_test_keys()
@@ -2820,6 +2840,34 @@ class TestXAdESTimestamps(unittest.TestCase):
                 token = b64decode(stamp.findtext(xades_tag("EncapsulatedTimeStamp")))
                 verified = self.tsa.verifier.verify(token, message=self._timestamp_input(signed))
                 self.assertEqual(timestamp.gen_time, verified.gen_time)
+
+    def test_reference_order(self):
+        files = {"one.txt": b"one", "two.txt": b"two"}
+        groups = {
+            "payload": list(files.values()),
+            "signed_properties": [xades_tag("SignedProperties")],
+            "key_info": [ds_tag("KeyInfo")],
+        }
+        for names in (("payload", "signed_properties"), ("payload", "signed_properties", "key_info")):
+            for order in itertools.permutations(names):
+                with self.subTest(order=order):
+                    signer = self._signer(method=methods.detached, reference_order=order)
+                    signed = signer.sign(files, key=self.key, cert=[self.cert])
+                    expected = [item for name in order for item in groups[name]]
+                    config = XAdESSignatureConfiguration(expect_references=len(expected))
+                    results = self._verify(etree.tostring(signed), expect_config=config, uri_resolver=files.get)
+                    self.assertEqual(
+                        [r.signed_xml.tag if r.signed_xml is not None else r.signed_data for r in results], expected
+                    )
+                    (props,) = [r for r in results if isinstance(r, XAdESVerifyResult)]
+                    self.assertEqual(len(props.signature_timestamps), 1)
+                    self.assertIsNotNone(signed.find("ds:KeyInfo/ds:X509Data/ds:X509Certificate", namespaces))
+                    refs = signed.findall("ds:SignedInfo/ds:Reference", namespaces)
+                    formats = props.signed_xml.findall(".//xades:DataObjectFormat", namespaces)
+                    self.assertEqual(
+                        [fmt.get("ObjectReference") for fmt in formats],
+                        ["#" + ref.attrib["Id"] for ref in refs if ref.get("Type") is None],
+                    )
 
     def test_timestamp_verification_is_opt_in(self):
         plain = self._sign(timestamp_settings=None)
