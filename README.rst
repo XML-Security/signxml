@@ -362,6 +362,26 @@ SignXML supports signing and verifying documents using `XAdES <https://en.wikipe
     )
     signed_doc = signer.sign(doc, key=private_key, cert=certificate)
 
+**Spain’s Facturae**
+
+The basic `Facturae signature policy v3.1 <https://www.facturae.gob.es/formato/politicas-firma-electronica>`_
+uses enveloped XAdES-EPES. Keep all three references to cover the invoice (``URI=""``), ``SignedProperties`` and
+``KeyInfo``. This issuer example uses ``SigningCertificate`` and ``SignerRole`` with SHA-256.
+
+.. code-block:: python
+
+    signature_policy = XAdESSignaturePolicy(
+        Identifier="http://www.facturae.es/politica_de_firma_formato_facturae/politica_de_firma_formato_facturae_v3_1.pdf",
+        Description="Política de firma electrónica para facturación electrónica con formato Facturae",
+        DigestMethod=DigestAlgorithm.SHA256,
+        DigestValue="a/vDoueJq9zxWGCFwdsXdlXtkFSEek4XVtmlQCEDaE8=",
+    )
+    signer = XAdESSigner(signature_policy=signature_policy, claimed_roles=["emisor"])
+    signer.use_deprecated_legacy_signing_certificate = True
+    signed_doc = signer.sign(invoice, key=private_key, cert=certificate, always_add_key_value=False)
+
+For either example, verify with the expected policy and a trusted signer certificate.
+
 .. code-block:: python
 
     verifier = XAdESVerifier()
