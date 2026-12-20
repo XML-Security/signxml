@@ -385,6 +385,32 @@ without a separate ``KeyInfo`` reference, set the expected count to two.
 Results follow the reference order in ``SignedInfo``, which varies by signer. Identify the signed XML payload
 by its expected element name and namespace.
 
+**Guatemala SAT**
+
+In the `FEL process
+<https://portal.sat.gob.gt/portal/descarga/6524/factura-electronica-fel/25541/fel-proceso-general-2.pdf#page=4>`_,
+the issuer signs ``#DatosEmision``. The certifier signs ``#DatosCertificados`` after adding the
+certification data. For the two-reference XAdES-BES layout, the issuer can use
+
+.. code-block:: python
+
+    from signxml import CanonicalizationMethod
+
+    signer = XAdESSigner(
+        reference_order=("payload", "signed_properties"),
+        c14n_algorithm=CanonicalizationMethod.CANONICAL_XML_1_0,
+    )
+    signer.use_deprecated_legacy_signing_certificate = True
+    signed = signer.sign(
+        document, key=issuer_key, cert=issuer_cert, reference_uri="#DatosEmision",
+        always_add_key_value=False, exclude_c14n_transform_element=True,
+    )
+
+Verify each signature separately with its own trusted certificate and
+``XAdESSignatureConfiguration(location="./", expect_references=2)``. A call selects the first matching
+signature, so check which element the returned ``signed_xml`` covers. If a partner also signs ``KeyInfo``,
+require three references for that signature.
+
 Signing files with detached XAdES signatures
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ``XAdESSigner`` accepts the same file mapping as ``XMLSigner``. To describe each file separately, pass
