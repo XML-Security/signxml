@@ -2,7 +2,7 @@ import os.path
 from base64 import b64encode
 
 from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
 from lxml import etree
 from lxml.etree import Element, SubElement
@@ -49,15 +49,8 @@ class XMLEnvelopedEnvelopingSigner(XMLSignatureProcessor):
         :param data: Data to sign - must be a sequence of items to sign.
         :type data_others: Sequence of String, file-like object, or XML ElementTree Element API compatible object
         :param key:
-            Key to be used for signing. When signing with a certificate or RSA/DSA/ECDSA key, this can be a string
-            containing a PEM-formatted key, or a :py:class:`cryptography.hazmat.primitives.interfaces.RSAPublicKey`,
-            :py:class:`cryptography.hazmat.primitives.interfaces.DSAPublicKey`, or
-            :py:class:`cryptography.hazmat.primitives.interfaces.EllipticCurvePublicKey` object. When signing with a
-            HMAC, this should be a string containing the shared secret.
-        :type key:
-            string, :py:class:`cryptography.hazmat.primitives.interfaces.RSAPublicKey`,
-            :py:class:`cryptography.hazmat.primitives.interfaces.DSAPublicKey`, or
-            :py:class:`cryptography.hazmat.primitives.interfaces.EllipticCurvePublicKey` object
+            An RSA or EC private key, supplied as a PEM string or a cryptography private-key object.
+            For HMAC, supply the shared secret.
         :param passphrase: Passphrase to use to decrypt the key, if any.
         :type passphrase: string
         :param cert:
@@ -109,24 +102,17 @@ class XMLEnvelopedEnvelopingSigner(XMLSignatureProcessor):
             signer.update(signed_info_c14n)
             signature_value_element.text = ensure_str(b64encode(signer.finalize()))
             sig_root.append(signature_value_element)
-        elif any(self.sign_alg.startswith(i) for i in ["dsa-", "rsa-", "ecdsa-"]):
+        elif self.sign_alg.startswith(("rsa-", "ecdsa-")):
             if isinstance(key, (str, bytes)):
                 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
                 key = load_pem_private_key(key, password=passphrase, backend=default_backend())
 
             hash_alg = self._get_signature_digest_method_by_tag(self.sign_alg)
-            if self.sign_alg.startswith("dsa-"):
-                signature = key.sign(signed_info_c14n, algorithm=hash_alg)
-            elif self.sign_alg.startswith("ecdsa-"):
+            if self.sign_alg.startswith("ecdsa-"):
                 signature = key.sign(signed_info_c14n, signature_algorithm=ec.ECDSA(algorithm=hash_alg))
-            elif self.sign_alg.startswith("rsa-"):
-                signature = key.sign(signed_info_c14n, padding=PKCS1v15(), algorithm=hash_alg)
             else:
-                raise NotImplementedError()
-            if self.sign_alg.startswith("dsa-"):
-                r, s = utils.decode_dss_signature(signature)
-                signature = long_to_bytes(r).rjust(32, b"\0") + long_to_bytes(s).rjust(32, b"\0")
+                signature = key.sign(signed_info_c14n, padding=PKCS1v15(), algorithm=hash_alg)
 
             signature_value_element.text = ensure_str(b64encode(signature))
 
@@ -234,18 +220,6 @@ class XMLEnvelopedEnvelopingSigner(XMLSignatureProcessor):
             modulus.text = ensure_str(b64encode(long_to_bytes(key.public_key().public_numbers().n)))
             exponent = SubElement(rsa_key_value, ds_tag("Exponent"))
             exponent.text = ensure_str(b64encode(long_to_bytes(key.public_key().public_numbers().e)))
-        elif self.sign_alg.startswith("dsa-"):
-            dsa_key_value = SubElement(key_value, ds_tag("DSAKeyValue"))
-            public_numbers = key.public_key().public_numbers()
-            parameters = public_numbers.parameter_numbers
-            for field, value in (
-                ("p", parameters.p),
-                ("q", parameters.q),
-                ("g", parameters.g),
-                ("y", public_numbers.y),
-            ):
-                e = SubElement(dsa_key_value, ds_tag(field.upper()))
-                e.text = ensure_str(b64encode(long_to_bytes(value)))
         elif self.sign_alg.startswith("ecdsa-"):
             ec_key_value = SubElement(key_value, dsig11_tag("ECKeyValue"), nsmap={"dsig11": namespaces.dsig11})
             named_curve = SubElement(  # noqa:F841

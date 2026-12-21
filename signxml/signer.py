@@ -8,7 +8,7 @@ from io import TextIOBase
 from typing import cast
 
 from cryptography import x509
-from cryptography.hazmat.primitives.asymmetric import dsa, ec, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import ec, rsa, utils
 from cryptography.hazmat.primitives.asymmetric.padding import MGF1, PSS, PKCS1v15
 from cryptography.hazmat.primitives.hmac import HMAC
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
@@ -85,7 +85,7 @@ class XMLSigner(XMLSignatureProcessor):
         :class:`SignatureConstructionMethod` for details.
     :param signature_algorithm:
         Algorithm that will be used to generate the signature. See :class:`SignatureMethod` for the list of algorithm
-        IDs supported.
+        IDs supported. DSA is available only for verification.
     :param digest_algorithm:
         Algorithm that will be used to hash the data during signature generation. See :class:`DigestAlgorithm` for the
         list of algorithm IDs supported.
@@ -170,7 +170,6 @@ class XMLSigner(XMLSignatureProcessor):
         key: str
         | bytes
         | rsa.RSAPrivateKey
-        | dsa.DSAPrivateKey
         | ec.EllipticCurvePrivateKey
         | _MessagePrivateKey
         | ExternalSigningKey
@@ -197,7 +196,7 @@ class XMLSigner(XMLSignatureProcessor):
             to EOF, leaving them open. Pass an element to canonicalize XML before hashing it.
             See `Signing files using the detached method <#signing-files-using-the-detached-method>`_.
         :param key:
-            Key to be used for signing. For RSA, DSA, ECDSA, EdDSA, or ML-DSA, supply a PEM-formatted private key
+            Key to be used for signing. For RSA, ECDSA, EdDSA, or ML-DSA, supply a PEM-formatted private key
             or the corresponding cryptography private-key object. When signing with a
             HMAC, this should be a string containing the shared secret. For a private key held by an external provider,
             pass an :class:`signxml.ExternalSigningKey`. Its public key must match the first certificate in ``cert``,
@@ -291,12 +290,12 @@ class XMLSigner(XMLSignatureProcessor):
             else:
                 signing_settings.key = key
             if not isinstance(key, ExternalSigningKey):
-                _check_signing_key(signing_settings.key, self.sign_alg)
-                expected_key_type = _private_key_types.get(self.sign_alg)
-                if expected_key_type is not None and not isinstance(signing_settings.key, expected_key_type):
+                _check_signing_key(signing_settings.key)
+                expected_key_type = _private_key_types.get(
+                    self.sign_alg, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)
+                )
+                if not isinstance(signing_settings.key, expected_key_type):
                     raise InvalidInput(f"Signature method {self.sign_alg.name} requires a matching private key")
-                if expected_key_type is None and isinstance(signing_settings.key, tuple(_private_key_types.values())):
-                    raise InvalidInput(f"Signature method {self.sign_alg.name} is incompatible with the private key")
 
         sig_root, doc_root, c14n_inputs, references = self._unpack(data, input_references, signing_settings)
 
@@ -341,9 +340,7 @@ class XMLSigner(XMLSignatureProcessor):
                 signature = signing_settings.key.sign(signed_info_c14n, self.signature_context)
             else:
                 hash_alg = digest_algorithm_implementations[self.sign_alg]()
-                if self.sign_alg.name.startswith("DSA_"):
-                    signature = signing_settings.key.sign(signed_info_c14n, algorithm=hash_alg)
-                elif self.sign_alg.name.startswith("ECDSA_"):
+                if self.sign_alg.name.startswith("ECDSA_"):
                     signature = signing_settings.key.sign(
                         signed_info_c14n, signature_algorithm=ec.ECDSA(algorithm=hash_alg)
                     )
@@ -355,14 +352,10 @@ class XMLSigner(XMLSignatureProcessor):
                     signature = signing_settings.key.sign(signed_info_c14n, padding=padding, algorithm=hash_alg)
                 else:
                     raise NotImplementedError()
-            if self.sign_alg.name.startswith("DSA_") or self.sign_alg.name.startswith("ECDSA_"):
-                # Note: The output of the DSA and ECDSA signers is a DER-encoded ASN.1 sequence of two DER integers.
+            if self.sign_alg.name.startswith("ECDSA_"):
+                # Convert the DER-encoded ECDSA signature to XMLDSig's fixed-width format.
                 (r, s) = utils.decode_dss_signature(signature)
                 int_len = bits_to_bytes_unit(signing_settings.key.key_size)
-                if self.sign_alg.name.startswith("DSA_"):
-                    # DSA components are sized to q, not the public-key modulus p.
-                    q = signing_settings.key.public_key().public_numbers().parameter_numbers.q
-                    int_len = bits_to_bytes_unit(q.bit_length())
                 signature = long_to_bytes(r, blocksize=int_len) + long_to_bytes(s, blocksize=int_len)
 
             signature_value_node.text = b64encode(signature).decode()
@@ -616,18 +609,6 @@ class XMLSigner(XMLSignatureProcessor):
             modulus.text = b64encode(long_to_bytes(public_key.public_numbers().n)).decode()
             exponent = SubElement(rsa_key_value, self._ds_tag("Exponent"))
             exponent.text = b64encode(long_to_bytes(public_key.public_numbers().e)).decode()
-        elif self.sign_alg.name.startswith("DSA_"):
-            dsa_key_value = SubElement(key_value, self._ds_tag("DSAKeyValue"))
-            public_numbers = public_key.public_numbers()
-            parameters = public_numbers.parameter_numbers
-            for field, value in (
-                ("p", parameters.p),
-                ("q", parameters.q),
-                ("g", parameters.g),
-                ("y", public_numbers.y),
-            ):
-                e = SubElement(dsa_key_value, self._ds_tag(field.upper()))
-                e.text = b64encode(long_to_bytes(value)).decode()
         elif self.sign_alg.name.startswith("ECDSA_"):
             ec_key_value = SubElement(key_value, dsig11_tag("ECKeyValue"), nsmap={"dsig11": namespaces.dsig11})
             named_curve = SubElement(  # noqa:F841

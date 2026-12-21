@@ -26,7 +26,7 @@ import cryptography.exceptions
 import tsp_client
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, mldsa, padding, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa, padding, rsa, utils
 from cryptography.utils import CryptographyDeprecationWarning
 from lxml import etree
 from tsp_client.testing import MockTSA
@@ -535,42 +535,41 @@ class TestVerifyXML(unittest.TestCase, LoadExampleKeys):
         self.assertTrue(all(result is results[0] for result in results))
 
 
-class TestDSASignatureEncoding(unittest.TestCase):
-    def test_legacy_dsa_key_is_verification_only(self):
-        # Phaos XML Toolkit supplies a DSA-SHA1 signature and its 1024-bit key.
-        fixture_dir = os.path.join(interop_dir, "phaos-xmldsig-three")
-        root = etree.parse(os.path.join(fixture_dir, "signature-dsa-enveloped.xml")).getroot()
-        with open(os.path.join(fixture_dir, "certs", "enc-dsa-key.der"), "rb") as fh:
-            key = serialization.load_der_private_key(fh.read(), password=b"test")
-        with open(os.path.join(fixture_dir, "certs", "dsa-cert.pem"), "rb") as fh:
-            cert = fh.read()
-        fixture_signature = b64decode(root.find(".//ds:SignatureValue", namespaces).text)
-        self.assertEqual(len(fixture_signature), 40)
-        verification_time = datetime(2005, 1, 1, tzinfo=timezone.utc)
-        XMLVerifier().verify(root, x509_cert=cert, expect_config=replace(sha1_ok, verification_time=verification_time))
+class TestDSA(unittest.TestCase):
+    def test_dsa_signing_rejected(self):
+        for algorithm in (SignatureMethod.DSA_SHA256, "dsa-sha256", SignatureMethod.DSA_SHA256.value):
+            for signer in (XMLSigner, XAdESSigner):
+                with self.subTest(algorithm=algorithm, signer=signer), self.assertRaisesRegex(InvalidInput, "DSA"):
+                    signer(signature_algorithm=algorithm)
 
+    def test_dsa_keys_rejected(self):
+        path = Path(interop_dir) / "phaos-xmldsig-three" / "certs" / "enc-dsa-key.der"
+        key = serialization.load_der_private_key(path.read_bytes(), password=b"test")
+        pem = key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+        for signing_key in (key, pem):
+            with self.subTest(key_type=type(signing_key)), self.assertRaisesRegex(InvalidInput, "private key"):
+                XMLSigner().sign(etree.Element("Test"), key=signing_key)
         callback = Mock()
-        external = ExternalSigningKey(public_key=key.public_key(), signer=callback)
-        signer = XMLSigner(signature_algorithm=SignatureMethod.DSA_SHA256)
-        for signing_key in (key, external):
-            with self.subTest(key_type=type(signing_key)), self.assertRaisesRegex(InvalidInput, "DSA-SHA256"):
-                signer.sign(etree.Element("Test"), key=signing_key)
-        with self.assertRaisesRegex(InvalidInput, "DSA-SHA256"):
-            external.sign(SigningRequest(b"SignedInfo", SignatureMethod.DSA_SHA256))
+        with self.assertRaisesRegex(InvalidInput, "public key"):
+            ExternalSigningKey(public_key=key.public_key(), signer=callback)
         callback.assert_not_called()
 
-    def test_dsa_sha256_signature_width(self):
-        for size in (2048, 3072):
-            with self.subTest(size=size):
-                key = dsa.generate_private_key(key_size=size)
-                self.assertEqual(key.parameters().parameter_numbers().q.bit_length(), 256)
-                signed = XMLSigner(signature_algorithm=SignatureMethod.DSA_SHA256).sign(
-                    etree.fromstring(b"<root>DSA-SHA256</root>"), key=key
-                )
-                signature = b64decode(signed.find(".//ds:SignatureValue", namespaces).text)
-                # The two components are each the width of q, regardless of the size of p.
-                self.assertEqual(len(signature), 64)
-                XMLVerifier().verify(signed, require_x509=False)
+    def test_dsa_sha1_verification_requires_opt_in(self):
+        fixture_dir = Path(interop_dir) / "phaos-xmldsig-three"
+        signed = (fixture_dir / "signature-dsa-enveloped.xml").read_bytes()
+        cert = (fixture_dir / "certs" / "dsa-cert.pem").read_bytes()
+        config = SignatureConfiguration(verification_time=datetime(2005, 1, 1, tzinfo=timezone.utc))
+        with self.assertRaisesRegex(InvalidInput, "DSA_SHA1 forbidden"):
+            XMLVerifier().verify(signed, x509_cert=cert, expect_config=config)
+        config = replace(
+            config,
+            signature_methods=frozenset({SignatureMethod.DSA_SHA1}),
+            digest_algorithms=frozenset({DigestAlgorithm.SHA1}),
+        )
+        result = XMLVerifier().verify(signed, x509_cert=cert, expect_config=config)
+        self.assertEqual(result.signed_xml.findtext("name"), "Alfonso Soriano")
 
 
 class TestSignXML(unittest.TestCase, LoadExampleKeys):
@@ -583,7 +582,6 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
         cls.keys = {
             "hmac": b"secret",
             "rsa": rsa.generate_private_key(public_exponent=65537, key_size=2048),
-            "dsa": dsa.generate_private_key(key_size=2048),
             "ecdsa": ec.generate_private_key(curve=ec.SECP384R1()),
         }
 
@@ -600,7 +598,10 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
         digest_algs = config.digest_algorithms
         message_keys = {**_eddsa_test_keys(), **_mldsa_test_keys()}
         sig_algs = [
-            sm for sm in config.signature_methods if not sm.name.startswith(("EDDSA_", "ML_DSA_")) or sm in message_keys
+            sm
+            for sm in config.signature_methods
+            if sm != SignatureMethod.DSA_SHA256
+            and (not sm.name.startswith(("EDDSA_", "ML_DSA_")) or sm in message_keys)
         ]
         c14n_algs = {
             "http://www.w3.org/2001/10/xml-exc-c14n#",
@@ -2103,11 +2104,6 @@ class TestExternalSigning(unittest.TestCase):
         )
 
     @staticmethod
-    @cache
-    def _dsa_key():
-        return dsa.generate_private_key(key_size=2048)
-
-    @staticmethod
     def provider_sign(key, request, prehashed=False):
         if request.signature_algorithm.name.startswith("EDDSA_"):
             return key.sign(request.data)
@@ -2124,9 +2120,7 @@ class TestExternalSigning(unittest.TestCase):
                 )
             )
             return key.sign(data, rsa_padding, algorithm)
-        if isinstance(key, ec.EllipticCurvePrivateKey):
-            return key.sign(data, ec.ECDSA(algorithm))
-        return key.sign(data, algorithm)
+        return key.sign(data, ec.ECDSA(algorithm))
 
     def test_non_dsa_signing_with_warnings_as_errors(self):
         keys = {
@@ -2154,13 +2148,9 @@ class TestExternalSigning(unittest.TestCase):
 
     def test_asymmetric_methods_with_message_and_digest_providers(self):
         for algorithm in SignatureMethod:
-            if "SHA1" in algorithm.name or algorithm.name.startswith(("HMAC_", "EDDSA_", "ML_DSA_")):
+            if "SHA1" in algorithm.name or algorithm.name.startswith(("DSA_", "HMAC_", "EDDSA_", "ML_DSA_")):
                 continue
-            private_key = self.rsa_key
-            if algorithm.name.startswith("ECDSA_"):
-                private_key = self.ec_key
-            elif algorithm.name.startswith("DSA_"):
-                private_key = self._dsa_key()
+            private_key = self.ec_key if algorithm.name.startswith("ECDSA_") else self.rsa_key
             for prehashed in (False, True):
                 with self.subTest(algorithm=algorithm, prehashed=prehashed):
                     callback = Mock(side_effect=partial(self.provider_sign, private_key, prehashed=prehashed))
@@ -2172,10 +2162,6 @@ class TestExternalSigning(unittest.TestCase):
                     self.assertEqual(verified.signed_xml.find("Value").text, "signed")
                     callback.assert_called_once()
                     self.assertEqual(callback.call_args.args[0].signature_algorithm, algorithm)
-                    if algorithm == SignatureMethod.DSA_SHA256:
-                        signature = b64decode(signed.find("ds:Signature/ds:SignatureValue", namespaces).text)
-                        q = private_key.public_key().public_numbers().parameter_numbers.q
-                        self.assertEqual(len(signature), 2 * ((q.bit_length() + 7) // 8))
                     signed.find("Value").text = "changed"
                     with self.assertRaises(InvalidDigest):
                         XMLVerifier().verify(etree.tostring(signed), require_x509=False)
@@ -2247,16 +2233,22 @@ class TestExternalSigning(unittest.TestCase):
                     signed = XMLSigner().sign(etree.fromstring(b"<Test/>"), key=key, cert=cert, key_info=key_info)
                     XMLVerifier().verify(etree.tostring(signed), x509_cert=self.cert)
 
-    def test_rejects_sha1_before_provider_call(self):
-        with self.assertRaisesRegex(InvalidInput, "SHA1"):
-            SigningRequest(data=b"SignedInfo", signature_algorithm=SignatureMethod.RSA_SHA1)
-
+    def test_rejects_disabled_algorithms_before_provider_call(self):
         callback = Mock()
         key = ExternalSigningKey(public_key=self.rsa_key.public_key(), signer=callback)
-        signer = XMLSigner()
-        signer.sign_alg = SignatureMethod.RSA_SHA1
-        with self.assertRaisesRegex(InvalidInput, "SHA1"):
-            signer.sign(etree.Element("Test"), key=key)
+        for algorithm, error in (
+            (SignatureMethod.RSA_SHA1, "SHA1"),
+            (SignatureMethod.DSA_SHA1, "SHA1"),
+            (SignatureMethod.DSA_SHA256, "DSA"),
+        ):
+            with self.subTest(algorithm=algorithm):
+                with self.assertRaisesRegex(InvalidInput, error):
+                    SigningRequest(data=b"SignedInfo", signature_algorithm=algorithm)
+                signer = XMLSigner()
+                signer.sign_alg = algorithm
+                for signing_key in (self.rsa_key, key):
+                    with self.assertRaisesRegex(InvalidInput, error):
+                        signer.sign(etree.Element("Test"), key=signing_key)
         signer = XMLSigner()
         signer.digest_alg = DigestAlgorithm.SHA1
         with self.assertRaisesRegex(InvalidInput, "SHA1"):
@@ -2268,7 +2260,6 @@ class TestExternalSigning(unittest.TestCase):
         for public_key, algorithm, kwargs, error in (
             (self.rsa_key.public_key(), SignatureMethod.ECDSA_SHA256, {}, "incompatible"),
             (self.ec_key.public_key(), SignatureMethod.RSA_SHA256, {}, "incompatible"),
-            (self._dsa_key().public_key(), SignatureMethod.RSA_SHA256, {}, "incompatible"),
             (self.rsa_key.public_key(), SignatureMethod.HMAC_SHA256, {}, "incompatible"),
             (self.rsa_key.public_key(), SignatureMethod.RSA_SHA256, {"passphrase": b""}, "passphrase"),
             (self.other_rsa_key.public_key(), SignatureMethod.RSA_SHA256, {"cert": [self.cert]}, "certificate"),

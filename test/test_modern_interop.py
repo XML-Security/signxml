@@ -44,9 +44,15 @@ def _resolve_uri(uri, folder):
 
 
 class TestModernInterop(unittest.TestCase):
+    # Unchanged XMLSec DSA and EdDSA fixtures covered by interop-modern/Copyright.
+    # https://github.com/lsh123/xmlsec/tree/ca209d82429783d5120f71b90bdd1dac14cf0c7e/tests/aleksey-xmldsig-01
+    def test_xmlsec_dsa_sha256(self):
+        path = _fixtures / "dsa" / "enveloping-sha256-dsa2048-der-encoded-key-value.xml"
+        result = XMLVerifier().verify(path.read_bytes(), expect_config=SignatureConfiguration(require_x509=False))
+        self.assertEqual(result.signed_xml.tag, f"{{{namespaces.ds}}}Object")
+        self.assertEqual(result.signed_xml.text, "some text")
+
     def test_xmlsec_eddsa(self):
-        # Unchanged XMLSec fixtures covered by interop-modern/Copyright.
-        # https://github.com/lsh123/xmlsec/tree/ca209d82429783d5120f71b90bdd1dac14cf0c7e/tests/aleksey-xmldsig-01
         for method, name in ((SignatureMethod.EDDSA_ED25519, "ed25519"), (SignatureMethod.EDDSA_ED448, "ed448")):
             with self.subTest(method=method):
                 path = _fixtures / "eddsa" / f"enveloping-sha256-eddsa-{name}-der-encoded-key-value.xml"
