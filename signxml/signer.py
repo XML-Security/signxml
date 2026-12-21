@@ -292,7 +292,8 @@ class XMLSigner(XMLSignatureProcessor):
             if not isinstance(key, ExternalSigningKey):
                 _check_signing_key(signing_settings.key)
                 expected_key_type = _private_key_types.get(
-                    self.sign_alg, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)
+                    self.sign_alg,
+                    ec.EllipticCurvePrivateKey if self.sign_alg.name.startswith("ECDSA_") else rsa.RSAPrivateKey,
                 )
                 if not isinstance(signing_settings.key, expected_key_type):
                     raise InvalidInput(f"Signature method {self.sign_alg.name} requires a matching private key")
