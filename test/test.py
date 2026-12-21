@@ -722,6 +722,22 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
                 external.sign(SigningRequest(b"SignedInfo", algorithm))
         callback.assert_not_called()
 
+    def test_rsa_and_ec_keys_match_the_signature_method(self):
+        rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        ec_key = ec.generate_private_key(ec.SECP256R1())
+        for algorithm, key in (
+            (SignatureMethod.RSA_SHA256, ec_key),
+            (SignatureMethod.SHA256_RSA_MGF1, ec_key),
+            (SignatureMethod.ECDSA_SHA256, rsa_key),
+        ):
+            pem = key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+            for signing_key in (key, pem):
+                with self.subTest(algorithm=algorithm, pem=signing_key is pem):
+                    with self.assertRaisesRegex(InvalidInput, "requires a matching private key"):
+                        XMLSigner(signature_algorithm=algorithm).sign(etree.Element("Test"), key=signing_key)
+
     def test_x509_certs(self):
         verifier = get_no_dsig_key_usage_ee_policy_verifier_for_year(2015)
         tree = etree.parse(self.example_xml_files[0])
