@@ -17,8 +17,9 @@ elements required by each XAdES level are summarized in clause 6.3 of Part 1.
 Clause 6.2.1 of Part 1 recommends the cryptographic suites in
 `ETSI TS 119 312 V2.1.1, Table A.2
 <https://www.etsi.org/deliver/etsi_ts/119300_119399/119312/02.01.01_60/ts_119312v020101p.pdf#page=28>`_.
-SignXML supports RSA PKCS#1 v1.5, RSA-PSS with fixed MGF1 parameters, DSA, ECDSA, Ed25519, Ed448 [#eddsa]_
-and ML-DSA with X.509 certificates. ML-DSA certificates require a compatible backend and
+SignXML supports RSA PKCS#1 v1.5, RSA-PSS with fixed MGF1 parameters, ECDSA, Ed25519, Ed448 [#eddsa]_
+and ML-DSA with X.509 certificates. DSA is supported only for verification.
+ML-DSA certificates require a compatible backend and
 ``cryptography`` 49 or later. SignXML does not yet support the required SLH-DSA verification
 or the recommended legacy EC-SDSA-opt verification.
 

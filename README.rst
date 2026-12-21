@@ -185,8 +185,9 @@ The callback receives an immutable ``SigningRequest`` with:
 * ``digest``: the hash of ``data`` using the signature method's hash, independent of the document reference digest algorithm.
 
 Use ``data`` for message-mode providers or ``digest`` for digest-mode providers. Do not hash ``digest`` again.
-Return raw RSA signature bytes or ASN.1 DER signatures for ECDSA/DSA, following cryptography's conventions.
-SignXML handles XMLDSig encoding and base64. If a provider returns ECDSA/DSA in another format, its adapter must
+EdDSA and ML-DSA require message mode and do not provide ``hash_algorithm`` or ``digest``.
+Return raw signature bytes for RSA, EdDSA, or ML-DSA. For ECDSA, return an ASN.1 DER signature.
+SignXML handles XMLDSig encoding and base64. If a provider returns ECDSA in another format, its adapter must
 convert that format to DER before returning it. The callback must honor the requested algorithm or raise an error.
 
 For example, an application with an authenticated AWS KMS client and an RSA signing key can use the
@@ -216,9 +217,6 @@ For example, an application with an authenticated AWS KMS client and an RSA sign
 
 Pass ``cert=`` as usual when embedding an X.509 certificate or chain. Its first certificate must match the
 external public key. Without ``cert=`` or custom ``key_info=``, SignXML includes the public key in KeyValue.
-``XAdESSigner`` accepts the same key object. External signing supports RSA PKCS#1 v1.5, RSA-PSS, ECDSA, and DSA;
-it does not support HMAC or use ``passphrase``. RSA-PSS requires MGF1 with the signature hash and a salt whose
-length equals that hash's digest size.
 
 Relaxing digital signature key usage extension validation for certificates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

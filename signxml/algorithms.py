@@ -108,6 +108,7 @@ class SignatureMethod(FragmentLookupMixin, InvalidInputErrorMixin, Enum):
     ECDSA_SHA3_384 = "http://www.w3.org/2021/04/xmldsig-more#ecdsa-sha3-384"
     ECDSA_SHA3_512 = "http://www.w3.org/2021/04/xmldsig-more#ecdsa-sha3-512"
     DSA_SHA256 = "http://www.w3.org/2009/xmldsig11#dsa-sha256"
+    "DSA-SHA256 is supported only for verifying existing signatures."
     EDDSA_ED25519 = "http://www.w3.org/2021/04/xmldsig-more#eddsa-ed25519"
     "Pure Ed25519 over canonicalized SignedInfo, as specified in RFC 9231 section 2.3.12."
     EDDSA_ED448 = "http://www.w3.org/2021/04/xmldsig-more#eddsa-ed448"
@@ -217,3 +218,5 @@ _sha1_algorithms = frozenset(alg for alg, impl in digest_algorithm_implementatio
 def _check_signing_algorithms(*algorithms: SignatureMethod | DigestAlgorithm) -> None:
     if not _sha1_algorithms.isdisjoint(algorithms):
         raise InvalidInput("SHA1-based algorithms are not supported for signing")
+    if SignatureMethod.DSA_SHA256 in algorithms:
+        raise InvalidInput("DSA is supported only for verification")
