@@ -217,12 +217,6 @@ For example, an application with an authenticated AWS KMS client and an RSA sign
 
 Pass ``cert=`` as usual when embedding an X.509 certificate or chain. Its first certificate must match the
 external public key. Without ``cert=`` or custom ``key_info=``, SignXML includes the public key in KeyValue.
-``XAdESSigner`` accepts the same key object. External signing supports RSA PKCS#1 v1.5, RSA-PSS, ECDSA, EdDSA,
-and ML-DSA. It does not support HMAC or use ``passphrase``. RSA-PSS requires MGF1 with the signature hash and a salt
-whose length equals that hash's digest size.
-
-Both local and external signers reject DSA. SignXML can still verify DSA-SHA256 signatures.
-Verifying a legacy DSA-SHA1 signature requires explicitly allowing the signature method and any SHA-1 digests.
 
 Relaxing digital signature key usage extension validation for certificates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
