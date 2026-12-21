@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import warnings
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -26,6 +27,7 @@ import tsp_client
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, mldsa, padding, rsa, utils
+from cryptography.utils import CryptographyDeprecationWarning
 from lxml import etree
 from tsp_client.testing import MockTSA
 
@@ -2086,7 +2088,6 @@ class TestExternalSigning(unittest.TestCase):
         cls.rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         cls.other_rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         cls.ec_key = ec.generate_private_key(ec.SECP256R1())
-        cls.dsa_key = dsa.generate_private_key(key_size=2048)
         name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "External signing test")])
         now = datetime.now(timezone.utc)
         cls.cert = (
@@ -2102,7 +2103,16 @@ class TestExternalSigning(unittest.TestCase):
         )
 
     @staticmethod
+    @cache
+    def _dsa_key():
+        return dsa.generate_private_key(key_size=2048)
+
+    @staticmethod
     def provider_sign(key, request, prehashed=False):
+        if request.signature_algorithm.name.startswith("EDDSA_"):
+            return key.sign(request.data)
+        if request.signature_algorithm.name.startswith("ML_DSA_"):
+            return key.sign(request.data, request.signature_context)
         data = request.digest if prehashed else request.data
         algorithm = utils.Prehashed(request.hash_algorithm) if prehashed else request.hash_algorithm
         if isinstance(key, rsa.RSAPrivateKey):
@@ -2118,6 +2128,30 @@ class TestExternalSigning(unittest.TestCase):
             return key.sign(data, ec.ECDSA(algorithm))
         return key.sign(data, algorithm)
 
+    def test_non_dsa_signing_with_warnings_as_errors(self):
+        keys = {
+            SignatureMethod.RSA_SHA256: self.rsa_key,
+            SignatureMethod.ECDSA_SHA256: self.ec_key,
+            **_eddsa_test_keys(),
+            **_mldsa_test_keys(),
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", CryptographyDeprecationWarning)
+            for algorithm, key in keys.items():
+                signer = XMLSigner(signature_algorithm=algorithm)
+                with self.subTest(algorithm=algorithm, external=False):
+                    signed = signer.sign(etree.Element("Test"), key=key)
+                    XMLVerifier().verify(signed, require_x509=False)
+                with self.subTest(algorithm=algorithm, external=True):
+                    external = ExternalSigningKey(public_key=key.public_key(), signer=partial(self.provider_sign, key))
+                    if isinstance(key, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
+                        self.assertEqual(external.key_size, key.key_size)
+                    else:
+                        with self.assertRaises(InvalidInput):
+                            _ = external.key_size
+                    signed = signer.sign(etree.Element("Test"), key=external)
+                    XMLVerifier().verify(signed, require_x509=False)
+
     def test_asymmetric_methods_with_message_and_digest_providers(self):
         for algorithm in SignatureMethod:
             if "SHA1" in algorithm.name or algorithm.name.startswith(("HMAC_", "EDDSA_", "ML_DSA_")):
@@ -2126,7 +2160,7 @@ class TestExternalSigning(unittest.TestCase):
             if algorithm.name.startswith("ECDSA_"):
                 private_key = self.ec_key
             elif algorithm.name.startswith("DSA_"):
-                private_key = self.dsa_key
+                private_key = self._dsa_key()
             for prehashed in (False, True):
                 with self.subTest(algorithm=algorithm, prehashed=prehashed):
                     callback = Mock(side_effect=partial(self.provider_sign, private_key, prehashed=prehashed))
@@ -2234,7 +2268,7 @@ class TestExternalSigning(unittest.TestCase):
         for public_key, algorithm, kwargs, error in (
             (self.rsa_key.public_key(), SignatureMethod.ECDSA_SHA256, {}, "incompatible"),
             (self.ec_key.public_key(), SignatureMethod.RSA_SHA256, {}, "incompatible"),
-            (self.dsa_key.public_key(), SignatureMethod.RSA_SHA256, {}, "incompatible"),
+            (self._dsa_key().public_key(), SignatureMethod.RSA_SHA256, {}, "incompatible"),
             (self.rsa_key.public_key(), SignatureMethod.HMAC_SHA256, {}, "incompatible"),
             (self.rsa_key.public_key(), SignatureMethod.RSA_SHA256, {"passphrase": b""}, "passphrase"),
             (self.other_rsa_key.public_key(), SignatureMethod.RSA_SHA256, {"cert": [self.cert]}, "certificate"),

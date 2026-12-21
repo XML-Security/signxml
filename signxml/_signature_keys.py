@@ -39,11 +39,14 @@ _public_key_types: dict[SignatureMethod, type[_MessagePublicKey]] = {
 }
 
 
-def _check_signing_key(key: object) -> None:
+def _check_signing_key(key: object, algorithm: SignatureMethod) -> None:
     # Apply the XML Signature 1.1 section 6.4.2 minimum to both RSA padding schemes.
     if isinstance(key, (rsa.RSAPrivateKey, rsa.RSAPublicKey)) and key.key_size < 2048:
         raise InvalidInput("RSA signing keys must be at least 2048 bits")
-    if isinstance(key, (dsa.DSAPrivateKey, dsa.DSAPublicKey)):
+    # cryptography 51 warns on access to the DSA classes, even inside isinstance().
+    if algorithm == SignatureMethod.DSA_SHA256:
+        if not isinstance(key, (dsa.DSAPrivateKey, dsa.DSAPublicKey)):
+            raise InvalidInput("DSA-SHA256 requires a DSA key")
         # XML Signature 1.1 section 6.4.1 defines two (L, N) pairs for DSA-SHA256.
         params = key.parameters().parameter_numbers()
         if (params.p.bit_length(), params.q.bit_length()) not in ((2048, 256), (3072, 256)):

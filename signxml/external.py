@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import get_args
 
 from cryptography import exceptions
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
 from cryptography.hazmat.primitives.asymmetric.padding import MGF1, PSS, PKCS1v15
+from cryptography.hazmat.primitives.asymmetric.types import CertificateIssuerPublicKeyTypes
 
 from ._signature_keys import _check_signing_key, _MessagePublicKey, _public_key_types, _validate_signature_context
 from .algorithms import SignatureMethod, _check_signing_algorithms, digest_algorithm_implementations
@@ -89,42 +91,40 @@ class ExternalSigningKey:
     def __init__(
         self,
         *,
-        public_key: rsa.RSAPublicKey | ec.EllipticCurvePublicKey | dsa.DSAPublicKey | _MessagePublicKey,
+        public_key: CertificateIssuerPublicKeyTypes,
         signer: Callable[[SigningRequest], bytes],
     ):
-        if not isinstance(
-            public_key, (rsa.RSAPublicKey, ec.EllipticCurvePublicKey, dsa.DSAPublicKey, *_public_key_types.values())
-        ):
+        if not isinstance(public_key, get_args(CertificateIssuerPublicKeyTypes)):
             raise InvalidInput("ExternalSigningKey requires an RSA, EC, DSA, EdDSA, or ML-DSA public key")
         if not callable(signer):
             raise InvalidInput("ExternalSigningKey requires a callable signer")
         self._public_key = public_key
         self._signer = signer
 
-    def public_key(self) -> rsa.RSAPublicKey | ec.EllipticCurvePublicKey | dsa.DSAPublicKey | _MessagePublicKey:
+    def public_key(self) -> CertificateIssuerPublicKeyTypes:
         "Return the public key used to check the provider's signatures."
         return self._public_key
 
     @property
     def key_size(self) -> int:
         "The size in bits of an RSA, EC, or DSA key. EdDSA and ML-DSA raise InvalidInput."
-        if isinstance(self._public_key, (rsa.RSAPublicKey, ec.EllipticCurvePublicKey, dsa.DSAPublicKey)):
-            return self._public_key.key_size
-        raise InvalidInput("EdDSA and ML-DSA keys have no key_size")
+        if isinstance(self._public_key, _MessagePublicKey):
+            raise InvalidInput("EdDSA and ML-DSA keys have no key_size")
+        return self._public_key.key_size
 
     def _check_signature_algorithm(self, algorithm: SignatureMethod) -> None:
         if isinstance(self._public_key, rsa.RSAPublicKey):
             supported = algorithm.name.startswith("RSA_") or algorithm.name.endswith("_RSA_MGF1")
         elif isinstance(self._public_key, ec.EllipticCurvePublicKey):
             supported = algorithm.name.startswith("ECDSA_")
-        elif isinstance(self._public_key, dsa.DSAPublicKey):
-            supported = algorithm.name.startswith("DSA_")
-        else:
+        elif isinstance(self._public_key, _MessagePublicKey):
             expected_key_type = _public_key_types.get(algorithm)
             supported = expected_key_type is not None and isinstance(self._public_key, expected_key_type)
+        else:
+            supported = algorithm == SignatureMethod.DSA_SHA256
         if not supported:
             raise InvalidInput(f"Signature method {algorithm.name} is incompatible with the external public key")
-        _check_signing_key(self._public_key)
+        _check_signing_key(self._public_key, algorithm)
 
     def sign(self, request: SigningRequest) -> bytes:
         """Call the provider and verify its result before returning signature bytes.
@@ -146,12 +146,13 @@ class ExternalSigningKey:
                     self._public_key.verify(signature, request.data, padding, hash_algorithm)
             elif isinstance(self._public_key, ec.EllipticCurvePublicKey):
                 self._public_key.verify(signature, request.data, ec.ECDSA(request.hash_algorithm))
-            elif isinstance(self._public_key, dsa.DSAPublicKey):
-                self._public_key.verify(signature, request.data, request.hash_algorithm)
-            elif isinstance(self._public_key, (ed25519.Ed25519PublicKey, ed448.Ed448PublicKey)):
-                self._public_key.verify(signature, request.data)
+            elif isinstance(self._public_key, _MessagePublicKey):
+                if isinstance(self._public_key, (ed25519.Ed25519PublicKey, ed448.Ed448PublicKey)):
+                    self._public_key.verify(signature, request.data)
+                else:
+                    self._public_key.verify(signature, request.data, request.signature_context)
             else:
-                self._public_key.verify(signature, request.data, request.signature_context)
+                self._public_key.verify(signature, request.data, request.hash_algorithm)
         except (exceptions.InvalidSignature, ValueError) as exc:
             raise InvalidSignature(
                 "External signer returned a signature that does not match the request and public key"

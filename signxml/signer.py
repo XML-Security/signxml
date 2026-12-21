@@ -291,7 +291,7 @@ class XMLSigner(XMLSignatureProcessor):
             else:
                 signing_settings.key = key
             if not isinstance(key, ExternalSigningKey):
-                _check_signing_key(signing_settings.key)
+                _check_signing_key(signing_settings.key, self.sign_alg)
                 expected_key_type = _private_key_types.get(self.sign_alg)
                 if expected_key_type is not None and not isinstance(signing_settings.key, expected_key_type):
                     raise InvalidInput(f"Signature method {self.sign_alg.name} requires a matching private key")
