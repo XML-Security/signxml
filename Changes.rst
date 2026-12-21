@@ -1,3 +1,8 @@
+Changes for v5.6.1 (2026-12-20)
+===============================
+
+-  Remove local and external DSA signing (#357)
+
 Changes for v5.6.0 (2026-12-20)
 ===============================
 
