@@ -434,6 +434,9 @@ The file ``tsa-roots.pem`` contains the CA certificates you trust for timestampi
 With ``timestamp_verifier``, ``verify()`` requires at least one signature timestamp and checks all of them
 offline. Without it, ``verify()`` ignores timestamps.
 
+See `Verifying older signatures <https://xml-security.github.io/signxml/#verifying-older-signatures>`_ in the API
+documentation for details on verifying timestamps using expired certificates.
+
 XPath signature exclusions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 Some XAdES signers use XPath transforms to exclude all ``ds:Signature`` elements from a whole-document reference
