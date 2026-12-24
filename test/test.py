@@ -40,6 +40,7 @@ from signxml import (
     InvalidDigest,
     InvalidInput,
     InvalidSignature,
+    ShortHMACKeyWarning,
     SignatureConfiguration,
     SignatureConstructionMethod,
     SignatureMethod,
@@ -259,6 +260,39 @@ class TestVerifyXML(unittest.TestCase, LoadExampleKeys):
                 etree.fromstring(xml), key=b"secret"
             )
             XMLVerifier().verify(signed, hmac_key=b"secret", expect_config=config)
+
+    def test_empty_hmac_key(self):
+        signer = XMLSigner(signature_algorithm=SignatureMethod.HMAC_SHA256)
+        config = SignatureConfiguration(require_x509=False)
+        signed = signer.sign(etree.Element("data"), key=b"x" * 16)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ShortHMACKeyWarning)
+            for key in (b"", ""):
+                with self.subTest(key=key), self.assertRaisesRegex(InvalidInput, "HMAC key"):
+                    signer.sign(etree.Element("data"), key=key)
+            with self.assertRaisesRegex(InvalidInput, "HMAC key"):
+                XMLVerifier().verify(signed, hmac_key=b"", expect_config=config)
+
+    def test_short_hmac_key_warning(self):
+        self.assertTrue(issubclass(ShortHMACKeyWarning, UserWarning))
+        signer = XMLSigner(signature_algorithm=SignatureMethod.HMAC_SHA256)
+        config = SignatureConfiguration(require_x509=False)
+        for key in (b"x", b"x" * 15):
+            with self.subTest(length=len(key)):
+                with self.assertWarnsRegex(ShortHMACKeyWarning, "128"):
+                    signed = signer.sign(etree.Element("data"), key=key)
+                with self.assertWarnsRegex(ShortHMACKeyWarning, "128"):
+                    XMLVerifier().verify(signed, hmac_key=key, expect_config=config)
+
+    def test_hmac_key_length_in_bytes(self):
+        signer = XMLSigner(signature_algorithm=SignatureMethod.HMAC_SHA256)
+        config = SignatureConfiguration(require_x509=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ShortHMACKeyWarning)
+            for key in ("é" * 8, "x" * 17):
+                with self.subTest(key=key):
+                    signed = signer.sign(etree.Element("data"), key=key)
+                    XMLVerifier().verify(signed, hmac_key=key.encode(), expect_config=config)
 
     def test_hmac_output_length(self):
         config = SignatureConfiguration(require_x509=False)

@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.hmac import HMAC
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key
 from lxml import etree
 
-from ._signature_keys import _MessagePublicKey, _public_key_types, _validate_signature_context
+from ._signature_keys import _check_hmac_key, _MessagePublicKey, _public_key_types, _validate_signature_context
 from .algorithms import (
     CanonicalizationMethod,
     DigestAlgorithm,
@@ -507,8 +507,10 @@ class XMLVerifier(XMLSignatureProcessor):
             Filename of a PEM file containing certificate authority information to use when verifying certificate-based
             signatures.
         :param hmac_key:
-            If using HMAC, a string containing the shared secret. Only full-length HMAC signatures are supported;
-            an explicit ``HMACOutputLength`` must equal the hash output size in bits.
+            For HMAC, supply the shared secret as bytes. An empty HMAC key raises :class:`signxml.InvalidInput`.
+            Nonempty keys shorter than 128 bits (16 bytes) trigger a :class:`signxml.ShortHMACKeyWarning`.
+            Only full-length HMAC signatures are supported.
+            An explicit ``HMACOutputLength`` must equal the hash output size in bits.
         :param validate_schema: Whether to validate **data** against the XML Signature schema.
         :param parser:
             Custom XML parser instance to use when parsing **data**. The default parser arguments used by SignXML are:
@@ -682,6 +684,7 @@ class XMLVerifier(XMLSignatureProcessor):
             if self.hmac_key is None:
                 raise InvalidInput('Parameter "hmac_key" is required when verifying a HMAC signature')
 
+            _check_hmac_key(self.hmac_key)
             signer = HMAC(key=self.hmac_key, algorithm=digest_algorithm_implementations[signature_alg]())
             signer.update(signed_info_c14n)
             try:

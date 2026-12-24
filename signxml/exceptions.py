@@ -1,5 +1,5 @@
 """
-SignXML exception types.
+SignXML exception and warning types.
 """
 
 import cryptography.exceptions
@@ -33,3 +33,7 @@ class InvalidInput(ValueError, SignXMLException):
 
 class RedundantCert(SignXMLException):
     pass
+
+
+class ShortHMACKeyWarning(UserWarning):
+    """Issued when signing or verifying with a nonempty HMAC key shorter than 128 bits (16 bytes)."""
