@@ -277,11 +277,12 @@ class TestVerifyXML(unittest.TestCase, LoadExampleKeys):
         self.assertTrue(issubclass(ShortHMACKeyWarning, UserWarning))
         signer = XMLSigner(signature_algorithm=SignatureMethod.HMAC_SHA256)
         config = SignatureConfiguration(require_x509=False)
-        for key in (b"x", b"x" * 15):
-            with self.subTest(length=len(key)):
-                with self.assertWarnsRegex(ShortHMACKeyWarning, "128"):
+        for key, length_bits in ((b"x", 8), (b"x" * 15, 120)):
+            with self.subTest(length_bits=length_bits):
+                message = rf"^Loaded a {length_bits}-bit HMAC secret\. Use a secret of at least 128 bits\.$"
+                with self.assertWarnsRegex(ShortHMACKeyWarning, message):
                     signed = signer.sign(etree.Element("data"), key=key)
-                with self.assertWarnsRegex(ShortHMACKeyWarning, "128"):
+                with self.assertWarnsRegex(ShortHMACKeyWarning, message):
                     XMLVerifier().verify(signed, hmac_key=key, expect_config=config)
 
     def test_hmac_key_length_in_bytes(self):

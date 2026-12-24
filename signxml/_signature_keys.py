@@ -1,4 +1,4 @@
-"""Signature key requirements and key types for EdDSA and ML-DSA."""
+"""Signing key requirements and key types for EdDSA and ML-DSA."""
 
 from __future__ import annotations
 
@@ -50,8 +50,13 @@ def _check_signing_key(key: object) -> None:
 def _check_hmac_key(key: bytes) -> None:
     if not key:
         raise InvalidInput("HMAC key must not be empty")
-    if len(key) < 16:
-        warn("HMAC keys should be at least 128 bits (16 bytes) long", ShortHMACKeyWarning, stacklevel=3)
+    length_bits = len(key) * 8
+    if length_bits < 128:
+        warn(
+            f"Loaded a {length_bits}-bit HMAC secret. Use a secret of at least 128 bits.",
+            ShortHMACKeyWarning,
+            stacklevel=3,
+        )
 
 
 def _validate_signature_context(signature_algorithm: SignatureMethod, context: bytes) -> None:

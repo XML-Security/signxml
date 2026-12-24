@@ -57,6 +57,9 @@ To make this example self-sufficient for test purposes:
   the correct configuration for the trusted CA or certificate - this determines which signatures your application
   trusts.)
 
+For HMAC, use a shared secret of at least 128 bits (16 bytes). Both ``XMLSigner.sign()`` and ``XMLVerifier.verify()``
+raise ``InvalidInput`` for an empty secret and issue ``signxml.ShortHMACKeyWarning`` for secrets of 1–15 bytes.
+
 .. _verifying-saml-assertions:
 
 Verifying SAML assertions

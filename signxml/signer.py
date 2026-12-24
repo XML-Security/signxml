@@ -203,10 +203,8 @@ class XMLSigner(XMLSignatureProcessor):
             See `Signing files using the detached method <#signing-files-using-the-detached-method>`_.
         :param key:
             Key to be used for signing. For RSA, ECDSA, EdDSA, or ML-DSA, supply a PEM-formatted private key
-            or the corresponding cryptography private-key object. For HMAC, supply the shared secret as bytes
-            or a string (encoded as UTF-8). An empty HMAC key raises :class:`signxml.InvalidInput`.
-            Nonempty keys shorter than 128 bits (16 bytes) trigger a :class:`signxml.ShortHMACKeyWarning`.
-            For a private key held by an external provider,
+            or the corresponding cryptography private-key object. When signing with a
+            HMAC, this should be a string containing the shared secret. For a private key held by an external provider,
             pass an :class:`signxml.ExternalSigningKey`. Its public key must match the first certificate in ``cert``,
             if supplied. External signing does not use ``passphrase`` and does not support HMAC.
             RSA signing keys must be at least 2048 bits for both PKCS#1 v1.5 and PSS.

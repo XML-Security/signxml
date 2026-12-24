@@ -507,10 +507,8 @@ class XMLVerifier(XMLSignatureProcessor):
             Filename of a PEM file containing certificate authority information to use when verifying certificate-based
             signatures.
         :param hmac_key:
-            For HMAC, supply the shared secret as bytes. An empty HMAC key raises :class:`signxml.InvalidInput`.
-            Nonempty keys shorter than 128 bits (16 bytes) trigger a :class:`signxml.ShortHMACKeyWarning`.
-            Only full-length HMAC signatures are supported.
-            An explicit ``HMACOutputLength`` must equal the hash output size in bits.
+            If using HMAC, a string containing the shared secret. Only full-length HMAC signatures are supported;
+            an explicit ``HMACOutputLength`` must equal the hash output size in bits.
         :param validate_schema: Whether to validate **data** against the XML Signature schema.
         :param parser:
             Custom XML parser instance to use when parsing **data**. The default parser arguments used by SignXML are:
