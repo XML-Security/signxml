@@ -33,3 +33,7 @@ class InvalidInput(ValueError, SignXMLException):
 
 class RedundantCert(SignXMLException):
     pass
+
+
+class ShortHMACKeyWarning(UserWarning):
+    pass

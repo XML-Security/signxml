@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from warnings import warn
+
 from cryptography.hazmat.primitives.asymmetric import ed448, ed25519, mldsa, rsa
 
 from .algorithms import SignatureMethod
-from .exceptions import InvalidInput
+from .exceptions import InvalidInput, ShortHMACKeyWarning
 
 # EdDSA and ML-DSA sign SignedInfo directly and use DER-encoded public keys.
 _MessagePrivateKey = (
@@ -43,6 +45,18 @@ def _check_signing_key(key: object) -> None:
     # Apply the XML Signature 1.1 section 6.4.2 minimum to both RSA padding schemes.
     if isinstance(key, (rsa.RSAPrivateKey, rsa.RSAPublicKey)) and key.key_size < 2048:
         raise InvalidInput("RSA signing keys must be at least 2048 bits")
+
+
+def _check_hmac_key(key: bytes) -> None:
+    if not key:
+        raise InvalidInput("HMAC key must not be empty")
+    length_bits = len(key) * 8
+    if length_bits < 128:
+        warn(
+            f"Loaded a {length_bits}-bit HMAC secret. Use a secret of at least 128 bits.",
+            ShortHMACKeyWarning,
+            stacklevel=3,
+        )
 
 
 def _validate_signature_context(signature_algorithm: SignatureMethod, context: bytes) -> None:
