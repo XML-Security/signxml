@@ -525,6 +525,72 @@ class TestVerifyXML(unittest.TestCase, LoadExampleKeys):
         self.assertIsInstance(res, list)
         self.assertEqual(2, len(res))
 
+    def test_inherited_namespace_limit_before_validation(self):
+        root = etree.Element("root", nsmap={"ds": namespaces.ds, "p": "urn:outer"})
+        signature = etree.SubElement(root, ds_tag("Signature"))
+        etree.SubElement(signature, ds_tag("Object"), nsmap={"p": "urn:inner"})
+        verifier = XMLVerifier()
+        verifier._max_namespaces = 2
+        for validate_schema in (True, False):
+            with self.subTest(validate_schema=validate_schema):
+                with self.assertRaisesRegex(InvalidInput, "Too many namespace declarations"):
+                    verifier.verify(root, validate_schema=validate_schema)
+
+    def test_signature_namespace_limits(self):
+        verifier = XMLVerifier()
+        signature = etree.Element(ds_tag("Signature"))
+        obj = etree.SubElement(signature, ds_tag("Object"))
+        prefix, uri = "p" * 128, "urn:" + "a" * 1020
+        verifier._max_namespaces = 2
+        etree.SubElement(obj, "a", nsmap={prefix: uri})
+        etree.SubElement(obj, "b", nsmap={"p": "urn:b"})
+        verifier._check_signature_limits(signature)
+        for declaration in ({prefix + "x": uri}, {prefix: uri + "x"}):
+            with self.subTest(declaration=declaration):
+                child = etree.SubElement(obj, "c", nsmap=declaration)
+                with self.assertRaisesRegex(InvalidInput, "Namespace prefix or URI"):
+                    verifier._check_signature_limits(signature)
+                obj.remove(child)
+
+    def test_expanded_element_name_limit(self):
+        verifier = XMLVerifier()
+        signature = etree.Element(ds_tag("Signature"), nsmap={"p": "urn:example"})
+        obj = etree.SubElement(signature, ds_tag("Object"))
+        child = etree.SubElement(obj, "{urn:example}item")
+        verifier._max_expanded_name_bytes = sum(len(node.tag.encode()) for node in signature.iter())
+        verifier._check_signature_limits(signature)
+        etree.SubElement(obj, child.tag)
+        with self.assertRaisesRegex(InvalidInput, "expanded element names"):
+            verifier._check_signature_limits(signature)
+
+    def test_signed_info_node_limit(self):
+        verifier = XMLVerifier()
+        signature = etree.Element(ds_tag("Signature"))
+        signed_info = etree.SubElement(signature, ds_tag("SignedInfo"))
+        signed_info.append(etree.ProcessingInstruction("note", 'value="text"'))
+        for i in range((1024 - 2) // 2):
+            etree.SubElement(signed_info, ds_tag("Reference"), URI=f"#item{i}")
+        obj = etree.SubElement(signature, ds_tag("Object"))
+        etree.SubElement(obj, "payload")
+        verifier._check_signature_limits(signature)
+        signed_info.set("Id", "info")
+        for validate_schema in (True, False):
+            with self.assertRaisesRegex(InvalidInput, "nodes and attributes in SignedInfo"):
+                verifier.verify(signature, validate_schema=validate_schema)
+
+    def test_inclusive_namespace_prefix_limits(self):
+        verifier = XMLVerifier()
+        signature = etree.Element(ds_tag("Signature"))
+        signed_info = etree.SubElement(signature, ds_tag("SignedInfo"))
+        method = etree.SubElement(signed_info, ds_tag("CanonicalizationMethod"))
+        params = etree.SubElement(method, f"{{{namespaces.ec}}}InclusiveNamespaces")
+        params.set("PrefixList", " ".join(f"p{i}" for i in range(64)))
+        verifier._check_signature_limits(signature)
+        for prefixes in (params.get("PrefixList") + " extra", "p" * 129):
+            params.set("PrefixList", prefixes)
+            with self.assertRaisesRegex(InvalidInput, "InclusiveNamespaces PrefixList"):
+                verifier._check_signature_limits(signature)
+
     def test_exclusive_c14n_schema(self):
         schema = processor.get_schema("exc-c14n.xsd")
         schema.assertValid(etree.Element(f"{{{namespaces.ec}}}InclusiveNamespaces", PrefixList="ds #default"))
