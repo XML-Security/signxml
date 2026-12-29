@@ -9,7 +9,6 @@ from __future__ import annotations
 import math
 import re
 import struct
-import textwrap
 from base64 import b64decode, b64encode
 from dataclasses import dataclass, field
 from typing import Any
@@ -170,8 +169,9 @@ def add_pem_header(bare_base64_cert):
     bare_base64_cert = ensure_str(bare_base64_cert)
     if bare_base64_cert.startswith(PEM_HEADER):
         return bare_base64_cert.encode()
-    cert_with_header = PEM_HEADER + "\n" + textwrap.fill(bare_base64_cert, 64) + "\n" + PEM_FOOTER
-    return cert_with_header.encode()
+    body = bare_base64_cert.translate(str.maketrans("", "", " \t\r\n"))
+    wrapped = "\n".join(body[i : i + 64] for i in range(0, len(body), 64))
+    return f"{PEM_HEADER}\n{wrapped}\n{PEM_FOOTER}".encode()
 
 
 def iterate_pem(certs):
