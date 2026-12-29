@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 import re
-import struct
 from base64 import b64decode, b64encode
 from dataclasses import dataclass, field
 from typing import Any
@@ -113,26 +112,12 @@ def long_to_bytes(n, blocksize=0):
     byte string with binary zeros so that the length is a multiple of
     blocksize.
     """
-    # after much testing, this algorithm was deemed to be the fastest
-    s = b""
-    pack = struct.pack
-    while n > 0:
-        s = pack(b">I", n & 0xFFFFFFFF) + s
-        n = n >> 32
-    # strip off leading zeros
-    for i in range(len(s)):
-        if s[i] != b"\000"[0]:
-            break
-    else:
-        # only happens when n == 0
-        s = b"\000"
-        i = 0
-    s = s[i:]
-    # add back some pad bytes.  this could be done more efficiently w.r.t. the
-    # de-padding being done above, but sigh...
-    if blocksize > 0 and len(s) % blocksize:
-        s = (blocksize - len(s) % blocksize) * b"\000" + s
-    return s
+    if n <= 0:
+        return bytes(max(1, blocksize))
+    length = bits_to_bytes_unit(n.bit_length())
+    if blocksize > 0:
+        length += -length % blocksize
+    return n.to_bytes(length, "big")
 
 
 def bits_to_bytes_unit(num_of_bits):
