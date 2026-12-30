@@ -54,7 +54,7 @@ from signxml import (
     namespaces,
     processor,
 )
-from signxml.util import SigningSettings, ds_tag, xades_tag
+from signxml.util import SigningSettings, add_pem_header, ds_tag, xades_tag
 from signxml.xades import (
     XAdESDataObjectFormat,
     XAdESSignatureConfiguration,
@@ -838,6 +838,16 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
                 with self.subTest(algorithm=algorithm, pem=signing_key is pem):
                     with self.assertRaisesRegex(InvalidInput, "requires a matching private key"):
                         XMLSigner(signature_algorithm=algorithm).sign(etree.Element("Test"), key=signing_key)
+
+    def test_add_pem_header(self):
+        pem, _ = self.load_example_keys()
+        lines = pem.decode().splitlines()[1:-1]
+        body = "".join(lines)
+        expected = pem.rstrip(b"\n")
+        self.assertEqual(add_pem_header(body), expected)
+        self.assertEqual(add_pem_header("\n".join(lines)), expected)
+        self.assertEqual(add_pem_header(f" \t{body[:17]}\r\n {body[17:]}\n"), expected)
+        self.assertEqual(add_pem_header(pem), pem)
 
     def test_x509_certs(self):
         verifier = get_no_dsig_key_usage_ee_policy_verifier_for_year(2015)
