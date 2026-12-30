@@ -1,7 +1,5 @@
 """
 SignXML utility functions
-
-bytes_to_long, long_to_bytes copied from https://github.com/dlitz/pycrypto/blob/master/lib/Crypto/Util/number.py
 """
 
 from __future__ import annotations
