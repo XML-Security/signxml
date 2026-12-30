@@ -54,7 +54,7 @@ from signxml import (
     namespaces,
     processor,
 )
-from signxml.util import SigningSettings, add_pem_header, ds_tag, xades_tag
+from signxml.util import SigningSettings, add_pem_header, bytes_to_long, ds_tag, long_to_bytes, xades_tag
 from signxml.xades import (
     XAdESDataObjectFormat,
     XAdESSignatureConfiguration,
@@ -1600,6 +1600,20 @@ class TestSignXML(unittest.TestCase, LoadExampleKeys):
         signed_xml = etree.tostring(signed)
 
         XMLVerifier().verify(signed_xml, x509_cert=crt, ignore_ambiguous_key_info=False)
+
+    def test_bytes_to_long(self):
+        self.assertEqual(bytes_to_long(42), 42)
+        self.assertEqual(bytes_to_long(b""), 0)
+        self.assertEqual(bytes_to_long(b"\x00\xff\x01"), 0xFF01)
+        self.assertEqual(bytes_to_long(b"\x80" + b"\x00" * 511), 1 << 4095)
+
+    def test_long_to_bytes(self):
+        self.assertEqual(long_to_bytes(0), b"\x00")
+        self.assertEqual(long_to_bytes(0, blocksize=4), b"\x00" * 4)
+        self.assertEqual(long_to_bytes(-1), b"\x00")
+        self.assertEqual(long_to_bytes(0xFF01, blocksize=2), b"\xff\x01")
+        self.assertEqual(long_to_bytes(0x010203, blocksize=2), b"\x00\x01\x02\x03")
+        self.assertEqual(long_to_bytes(1 << 4095), b"\x80" + b"\x00" * 511)
 
     def test_ecdsa_key_value_coordinate_padding(self):
         # Fixed private scalars produce points with neither, only X, only Y, or both coordinates starting with zero.
