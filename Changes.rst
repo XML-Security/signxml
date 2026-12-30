@@ -1,3 +1,17 @@
+Changes for v5.6.2 (2026-12-29)
+===============================
+
+- Use int.from_bytes and int.to_bytes for integer conversions (#363)
+
+- Use linear time algorithm to wrap certificate text (#362)
+
+- Limit XML processing before signature verification (#361)
+
+- Reject empty HMAC keys and warn on keys shorter than 128 bits (#359)
+
+- Raise InvalidInput when an RSA or EC key does not match the signature
+  method (#358)
+
 Changes for v5.6.1 (2026-12-20)
 ===============================
 
