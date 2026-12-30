@@ -33,6 +33,7 @@ from .util import (
     bits_to_bytes_unit,
     bytes_to_long,
     ds_tag,
+    ec_tag,
     namespaces,
 )
 
@@ -146,6 +147,12 @@ class XMLVerifier(XMLSignatureProcessor):
     """
     Create a new XML Signature Verifier object, which can be used to verify multiple pieces of data.
     """
+
+    _max_namespaces = 64
+    _max_prefix_bytes = 128
+    _max_namespace_uri_bytes = 1024
+    _max_expanded_name_bytes = 16 * 1024 * 1024
+    _max_signed_info_nodes = 1024
 
     def _get_signature(self, root):
         if root.tag == ds_tag("Signature"):
@@ -337,6 +344,40 @@ class XMLVerifier(XMLSignatureProcessor):
     def _reject_manifests(self, root):
         if next(root.iter(ds_tag("Manifest")), None) is not None:
             raise InvalidInput("XMLDSig Manifest elements are not supported")
+
+    def _check_signature_limits(self, signature: etree._Element) -> None:
+        active_namespaces = 0
+        expanded_name_bytes = 0
+        for event, item in etree.iterwalk(signature, events=("start-ns", "end-ns", "start")):
+            if event == "start-ns":
+                active_namespaces += 1
+                prefix, uri = item
+                if active_namespaces > self._max_namespaces:
+                    raise InvalidInput("Too many namespace declarations in scope")
+                if len(prefix.encode()) > self._max_prefix_bytes or len(uri.encode()) > self._max_namespace_uri_bytes:
+                    raise InvalidInput("Namespace prefix or URI is too long")
+            elif event == "end-ns":
+                active_namespaces -= 1
+            else:
+                expanded_name_bytes += len(item.tag.encode())
+                if expanded_name_bytes > self._max_expanded_name_bytes:
+                    raise InvalidInput("Total size of expanded element names exceeds the signature limit")
+
+        nodes = 0
+        inclusive_namespaces = ec_tag("InclusiveNamespaces")
+        for signed_info in signature.iterchildren(ds_tag("SignedInfo")):
+            for node in signed_info.iter():
+                nodes += 1
+                if isinstance(node.tag, str):
+                    nodes += len(node.attrib)
+                if nodes > self._max_signed_info_nodes:
+                    raise InvalidInput("Too many nodes and attributes in SignedInfo")
+                if node.tag == inclusive_namespaces:
+                    prefixes = node.get("PrefixList", "").split(" ", self._max_namespaces)
+                    if len(prefixes) > self._max_namespaces or any(
+                        len(prefix.encode()) > self._max_prefix_bytes for prefix in prefixes
+                    ):
+                        raise InvalidInput("InclusiveNamespaces PrefixList exceeds the signature limits")
 
     def get_cert_chain_verifier(self, ca_pem_file, ee_policy, ca_policy):
         return X509CertChainVerifier(
@@ -571,6 +612,7 @@ class XMLVerifier(XMLSignatureProcessor):
         # We could do a deep copy here, but it wouldn't preserve root level namespaces
         # A signature's tail belongs to the signed document, outside the signature.
         signature = self._fromstring(self._tostring(signature_ref, with_tail=False))
+        self._check_signature_limits(signature)
 
         if validate_schema:
             self.validate_schema(signature)
