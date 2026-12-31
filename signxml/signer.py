@@ -337,7 +337,6 @@ class XMLSigner(XMLSignatureProcessor):
             signer = HMAC(key=hmac_key, algorithm=digest_algorithm_implementations[self.sign_alg]())
             signer.update(signed_info_c14n)
             signature_value_node.text = b64encode(signer.finalize()).decode()
-            sig_root.append(signature_value_node)
         else:
             if isinstance(signing_settings.key, ExternalSigningKey):
                 signature = signing_settings.key.sign(
@@ -417,13 +416,17 @@ class XMLSigner(XMLSignatureProcessor):
         return references
 
     def _add_key_info(self, sig_root, signing_settings: SigningSettings):
-        if self.sign_alg.name.startswith("HMAC_"):
-            return
+        is_hmac = self.sign_alg.name.startswith("HMAC_")
         if signing_settings.key_info is None:
+            if is_hmac and signing_settings.key_name is None:
+                return
             key_info = SubElement(sig_root, self._ds_tag("KeyInfo"))
             if signing_settings.key_name is not None:
                 keyname = SubElement(key_info, self._ds_tag("KeyName"))
                 keyname.text = signing_settings.key_name
+
+            if is_hmac:
+                return  # Never write the shared secret.
 
             if signing_settings.cert_chain is None or signing_settings.always_add_key_value:
                 self._serialize_key_value(signing_settings.key, key_info)

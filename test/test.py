@@ -295,6 +295,25 @@ class TestVerifyXML(unittest.TestCase, LoadExampleKeys):
                     signed = signer.sign(etree.Element("data"), key=key)
                     XMLVerifier().verify(signed, hmac_key=key.encode(), expect_config=config)
 
+    def test_hmac_key_info(self):
+        key_info = etree.Element(ds_tag("KeyInfo"), nsmap={"ds": namespaces.ds})
+        etree.SubElement(key_info, ds_tag("KeyName")).text = "key-1"
+        config = SignatureConfiguration(require_x509=False)
+        signer = XMLSigner(signature_algorithm=SignatureMethod.HMAC_SHA256)
+        for sign_args in {"key_name": "key-1"}, {"key_info": key_info}:
+            with self.subTest(sign_args=sign_args):
+                signed = signer.sign(etree.Element("root"), key=b"secret", **sign_args)
+                signature = signed.find("ds:Signature", namespaces)
+                self.assertEqual(
+                    [child.tag for child in signature],
+                    [ds_tag("SignedInfo"), ds_tag("SignatureValue"), ds_tag("KeyInfo")],
+                )
+                self.assertEqual([child.tag for child in signature[2]], [ds_tag("KeyName")])
+                self.assertEqual(signature[2][0].text, "key-1")
+                XMLVerifier().verify(signed, hmac_key=b"secret", expect_config=config)
+        signed = signer.sign(etree.Element("root"), key=b"secret")
+        self.assertIsNone(signed.find(".//ds:KeyInfo", namespaces))
+
     def test_hmac_output_length(self):
         config = SignatureConfiguration(require_x509=False)
         for length in ("256", " +0256 ", "40", "160", "257", "0", "-1", "2_56", "256.0", "", "invalid"):
