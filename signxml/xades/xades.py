@@ -27,7 +27,7 @@ from typing import Any, ClassVar, Literal
 
 import tsp_client
 from cryptography import x509
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.serialization import Encoding
 from lxml.etree import Element, SubElement, _Element, strip_elements
 
 from .. import SignatureConfiguration, VerifyResult, XMLSignatureProcessor, XMLSigner, XMLVerifier
@@ -37,7 +37,6 @@ from ..algorithms import (
     SignatureConstructionMethod,
     SignatureMethod,
     _check_signing_algorithms,
-    digest_algorithm_implementations,
 )
 from ..exceptions import InvalidCertificate, InvalidDigest, InvalidInput
 from ..util import SigningSettings, add_pem_header, ds_tag, ensure_bytes, namespaces, xades_tag
@@ -481,77 +480,39 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         strip_elements(payload, ds_tag("Signature"), with_tail=False)
         return self._c14n(payload, algorithm=method)
 
-    def _get_cert_public_key(self, cert: x509.Certificate) -> bytes:
-        return cert.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
-
-    def _add_cert_if_missing(self, certs: list[x509.Certificate], cert: x509.Certificate) -> None:
-        cert_der = cert.public_bytes(Encoding.DER)
-        if not any(candidate.public_bytes(Encoding.DER) == cert_der for candidate in certs):
-            certs.append(cert)
-
-    def _find_signing_cert(self, verify_result: VerifyResult, certs: list[x509.Certificate]) -> x509.Certificate | None:
-        if self.x509_cert is not None:
-            if isinstance(self.x509_cert, x509.Certificate):
-                return self.x509_cert
-            return x509.load_pem_x509_certificate(add_pem_header(self.x509_cert))
-
-        for cert in certs:
-            if self._get_cert_public_key(cert) == verify_result.signature_key:
-                return cert
-        return None
-
-    def _verify_cert_digest(
-        self,
-        signing_cert_node,
-        certs: list[x509.Certificate],
-        signing_cert: x509.Certificate | None,
-    ):
-        if len(certs) == 0:
-            raise InvalidInput("Expected to find an X509Certificate element in the signature")
-
-        for cert_idx, cert in enumerate(self._findall(signing_cert_node, "xades:Cert")):
-            cert_digest = self._find(cert, "xades:CertDigest")
-            digest_alg = DigestAlgorithm(self._find(cert_digest, "DigestMethod").get("Algorithm"))
-            self.check_digest_alg_expected(digest_alg)
-            digest_value = self._find(cert_digest, "DigestValue")
-            # check spec for specific method of retrieving cert
-            digest_alg_impl = digest_algorithm_implementations[digest_alg]()
-            digest_value_bytes = b64decode(digest_value.text)
-            if not any(digest_value_bytes == candidate.fingerprint(digest_alg_impl) for candidate in certs):
-                raise InvalidDigest("Digest mismatch for certificate digest")
-
-            if (
-                cert_idx == 0
-                and signing_cert is not None
-                and digest_value_bytes != signing_cert.fingerprint(digest_alg_impl)
-            ):
-                raise InvalidDigest("Digest mismatch for signing certificate digest")
-
     def _verify_cert_digests(
-        self, verify_result: VerifyResult, additional_certificates: _CertificateInputs
-    ) -> x509.Certificate | None:
-        certs = []
-        for x509_data in self._findall(verify_result.signature_xml, "ds:KeyInfo/ds:X509Data"):
-            for cert in self._findall(x509_data, "X509Certificate"):
-                certs.append(x509.load_pem_x509_certificate(add_pem_header(cert.text)))
-        signing_cert = self._find_signing_cert(verify_result, certs)
-        if signing_cert is not None:
-            self._add_cert_if_missing(certs, signing_cert)
-            # Supplement digest candidates only after identifying the certificate that verified the signature.
-            certs.extend(_load_certificates(additional_certificates))
+        self,
+        signed_signature_props: _Element,
+        signature: _Element,
+        signing_cert: x509.Certificate,
+        additional_certificates: _CertificateInputs,
+    ) -> None:
+        properties = self._findall(signed_signature_props, "xades:SigningCertificate") + self._findall(
+            signed_signature_props, "xades:SigningCertificateV2"
+        )
+        if len(properties) != 1:
+            raise InvalidInput("Expected one of xades:SigningCertificate or xades:SigningCertificateV2")
+        references = self._findall(properties[0], "xades:Cert")
+        if not references:
+            raise InvalidInput("Expected a signing certificate reference")
 
-        signed_signature_props = self._find(verify_result.signed_xml, "xades:SignedSignatureProperties")
-        signing_cert_node = self._find(signed_signature_props, "xades:SigningCertificate", require=False)
-        signing_cert_v2_node = self._find(signed_signature_props, "xades:SigningCertificateV2", require=False)
-        if signing_cert_node is None and signing_cert_v2_node is None:
-            raise InvalidInput("Expected to find XML element xades:SigningCertificate or xades:SigningCertificateV2")
-        if signing_cert_node is not None and signing_cert_v2_node is not None:
-            raise InvalidInput("Expected to find exactly one of xades:SigningCertificate or xades:SigningCertificateV2")
-        if signing_cert_node is not None:
-            self._verify_cert_digest(signing_cert_node, certs=certs, signing_cert=signing_cert)
-        elif signing_cert_v2_node is not None:
-            self._verify_cert_digest(signing_cert_v2_node, certs=certs, signing_cert=signing_cert)
-        return signing_cert
+        candidates = list(_load_certificates(additional_certificates))
+        if len(references) > 1:
+            for cert in self._findall(signature, "ds:KeyInfo/ds:X509Data/ds:X509Certificate"):
+                candidates.append(x509.load_pem_x509_certificate(add_pem_header(cert.text)))
+
+        for index, reference in enumerate(references):
+            digest = self._find(reference, "xades:CertDigest")
+            algorithm = DigestAlgorithm(self._find(digest, "DigestMethod").get("Algorithm"))
+            self.check_digest_alg_expected(algorithm)
+            value = b64decode(self._find(digest, "DigestValue").text)
+            hash_algorithm = algorithm.implementation()
+            # EN 319 132-1 clause 5.2.2 binds the first reference to the certificate used for verification.
+            if index == 0:
+                if value != signing_cert.fingerprint(hash_algorithm):
+                    raise InvalidDigest("Digest mismatch for signing certificate digest")
+            elif not any(value == candidate.fingerprint(hash_algorithm) for candidate in candidates):
+                raise InvalidDigest("Digest mismatch for certificate digest")
 
     def _verify_signature_policy(self, signed_signature_props, expect_signature_policy: XAdESSignaturePolicy | None):
         signature_policy_id = self._find(
@@ -615,8 +576,9 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         """
         Verify a XAdES signature and return one :class:`signxml.VerifyResult` per signed reference.
         The result for **SignedProperties** is a :class:`XAdESVerifyResult` containing the signed
-        signature properties and any verified timestamps. See :meth:`signxml.XMLVerifier.verify`
-        for the other verification arguments.
+        signature properties and any verified timestamps. The first certificate reference in **SigningCertificateV2**
+        or **SigningCertificate** must match the signing certificate returned by :meth:`signxml.XMLVerifier.verify`.
+        See that method for the other verification arguments.
 
         :param expect_signature_policy:
             If you need to assert that the verified XAdES signature carries specific data in the
@@ -672,13 +634,14 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
         result = verify_results[i]
         references = self._findall(result.signature_xml, "ds:SignedInfo/ds:Reference")
         self._verify_signed_properties_reference(result, references[i])
-        signing_cert = self._verify_cert_digests(result, additional_certificates)
+        signing_cert = result.signing_certificate
+        if signing_cert is None:
+            raise InvalidCertificate("XAdES requires a signing certificate")
         signed_signature_props = self._find(result.signed_xml, "xades:SignedSignatureProperties")
+        self._verify_cert_digests(signed_signature_props, result.signature_xml, signing_cert, additional_certificates)
         self._verify_signature_policy(signed_signature_props, self.expect_signature_policy)
         timestamps: tuple[tsp_client.VerifyResult, ...] = ()
         if timestamp_verifier is not None:
-            if signing_cert is None:
-                raise InvalidCertificate("Could not identify the signing certificate for XAdES B-T")
             assert result.signed_xml is not None
             timestamps = _verify_timestamps(
                 self, result.signature_xml, result.signed_xml, signing_cert, timestamp_verifier, config
@@ -688,6 +651,7 @@ class XAdESVerifier(XAdESProcessor, XMLVerifier):
             signed_xml=result.signed_xml,
             signature_xml=result.signature_xml,
             signature_key=result.signature_key,
+            signing_certificate=signing_cert,
             signed_properties=signed_signature_props,
             signature_timestamps=timestamps,
         )

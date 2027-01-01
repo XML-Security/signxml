@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from base64 import b64decode
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, cast
 from warnings import warn
@@ -141,6 +141,12 @@ class VerifyResult:
 
     signature_key: bytes
     "The cryptographic key that was used to verify the signature, in PEM format (for asymmetric keys) or raw secret bytes (for HMAC keys)"
+
+    signing_certificate: x509.Certificate | None = field(default=None, kw_only=True)
+    """
+    The signing certificate used to verify the signature, either supplied as ``x509_cert`` or selected by
+    certificate chain validation. This is ``None`` when verification used a key without a certificate.
+    """
 
 
 class XMLVerifier(XMLSignatureProcessor):
@@ -600,8 +606,6 @@ class XMLVerifier(XMLSignatureProcessor):
             )
             x509_cert = cast(Any, x509_cert).to_cryptography()
 
-        self.x509_cert = x509_cert
-
         if id_attribute is not None:
             self.id_attributes = (id_attribute,)
 
@@ -648,8 +652,9 @@ class XMLVerifier(XMLSignatureProcessor):
             signed_info, algorithm=c14n_algorithm, inclusive_ns_prefixes=inclusive_ns_prefixes
         )
 
+        signing_cert: x509.Certificate | None = None
         if x509_data is not None or self.config.require_x509:
-            if self.x509_cert is None:
+            if x509_cert is None:
                 if x509_data is None:
                     raise InvalidInput("Expected a X.509 certificate based signature")
                 certs = [cert.text for cert in self._findall(x509_data, "X509Certificate")]
@@ -688,11 +693,11 @@ class XMLVerifier(XMLSignatureProcessor):
                             self._check_cert_validity(cert, f"{cert_chain_source} certificate at index {index}")
                     raise
                 signing_cert_source = f"verified {cert_chain_source} signing certificate"
-            elif isinstance(self.x509_cert, x509.Certificate):
-                signing_cert = self.x509_cert
+            elif isinstance(x509_cert, x509.Certificate):
+                signing_cert = x509_cert
                 signing_cert_source = "provided x509_cert"
             else:
-                signing_cert = x509.load_pem_x509_certificate(add_pem_header(self.x509_cert))
+                signing_cert = x509.load_pem_x509_certificate(add_pem_header(x509_cert))
                 signing_cert_source = "provided x509_cert"
 
             self._check_cert_validity(signing_cert, signing_cert_source)
@@ -754,7 +759,7 @@ class XMLVerifier(XMLSignatureProcessor):
             root_to_verify = self._fromstring(self._tostring(root)) if len(references) > 1 else root
             verify_results.append(
                 self._verify_reference(
-                    reference, idx, root_to_verify, uri_resolver, c14n_algorithm, signature, key_used
+                    reference, idx, root_to_verify, uri_resolver, c14n_algorithm, signature, key_used, signing_cert
                 )
             )
 
@@ -777,6 +782,7 @@ class XMLVerifier(XMLSignatureProcessor):
         c14n_algorithm,
         signature,
         signature_key_used,
+        signing_certificate: x509.Certificate | None,
     ):
         signature_ref = self._get_signature(root)
         transforms = self._find(reference, "Transforms", require=False)
@@ -813,7 +819,13 @@ class XMLVerifier(XMLSignatureProcessor):
             signature_key = signature_key_used
         else:
             signature_key = signature_key_used.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
-        return VerifyResult(payload_c14n, payload_c14n_xml, signature, signature_key=signature_key)
+        return VerifyResult(
+            payload_c14n,
+            payload_c14n_xml,
+            signature,
+            signature_key=signature_key,
+            signing_certificate=signing_certificate,
+        )
 
     def validate_schema(self, signature):
         last_exception = None
