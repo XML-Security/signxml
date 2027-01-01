@@ -1,3 +1,8 @@
+Changes for v5.6.3 (2026-12-31)
+===============================
+
+-  Use the verified signing certificate for XAdES checks (#365)
+
 Changes for v5.6.2 (2026-12-29)
 ===============================
 
